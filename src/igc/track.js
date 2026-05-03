@@ -3,6 +3,7 @@
 import {
   runs, runsWhere, condense, findFirstGe, incrDouglasPeucker, Bounds,
 } from './utils.js'
+import {Coord} from './coord.js'
 
 
 export const UNKNOWN = 0
@@ -306,6 +307,82 @@ export class Track {
       else if (kind == DIVE    && 30  <= duration && dz / duration < -2) this.dives.push([a, b])
       else if (kind == GLIDE   && 120 <= duration) this.glides.push([a, b])
     }
+  }
+
+
+  // Serialize this Track to a structured-cloneable plain object. Used to
+  // shuttle a fully-analyzed track from a worker back to the main thread.
+  toPlain() {
+    return {
+      coords: this.coords.map(c => ({lat: c.lat, lon: c.lon, ele: c.ele, dt: c.dt})),
+      t: this.t, dayOffset: this.dayOffset,
+      filename: this.filename, pilotName: this.pilotName,
+      gliderType: this.gliderType, gliderId: this.gliderId,
+      device: this.device, remark: this.remark, declaration: this.declaration,
+      bounds: {
+        ele:   this.bounds.ele.tuple(),
+        time:  this.bounds.time.tuple(),
+        t:     this.bounds.t.tuple(),
+        speed: this.bounds.speed.tuple(),
+        climb: this.bounds.climb.tuple(),
+        tec:   this.bounds.tec.tuple(),
+      },
+      elevationData: this.elevationData,
+      s: this.s, ele: this.ele,
+      totalDzPositive: this.totalDzPositive,
+      maxDzPositive:   this.maxDzPositive,
+      speed: this.speed, climb: this.climb, tec: this.tec, progress: this.progress,
+      thermals: this.thermals, glides: this.glides, dives: this.dives,
+    }
+  }
+
+
+  // Inverse of toPlain. Restores a Track without re-running parse/analyse.
+  static fromPlain(p) {
+    const track = Object.create(Track.prototype)
+    track.coords = p.coords.map(c => new Coord(c.lat, c.lon, c.ele, c.dt))
+    track.t              = p.t
+    track.dayOffset      = p.dayOffset
+    track.filename       = p.filename
+    track.pilotName      = p.pilotName
+    track.gliderType     = p.gliderType
+    track.gliderId       = p.gliderId
+    track.device         = p.device
+    track.remark         = p.remark
+    track.elevationData  = p.elevationData
+    track.s              = p.s
+    track.ele            = p.ele
+    track.totalDzPositive = p.totalDzPositive
+    track.maxDzPositive   = p.maxDzPositive
+    track.speed    = p.speed
+    track.climb    = p.climb
+    track.tec      = p.tec
+    track.progress = p.progress
+    track.thermals = p.thermals
+    track.glides   = p.glides
+    track.dives    = p.dives
+    if (p.declaration) {
+      track.declaration = {
+        name: p.declaration.name,
+        tps:  p.declaration.tps.map(tp => ({
+          name:   tp.name,
+          coord:  new Coord(tp.coord.lat, tp.coord.lon, tp.coord.ele, tp.coord.dt),
+          radius: tp.radius,
+        })),
+      }
+    }
+    else track.declaration = null
+    const reb = ([min, max]) => Object.assign(Object.create(Bounds.prototype),
+                                              {min, max})
+    track.bounds = {
+      ele:   reb(p.bounds.ele),
+      time:  reb(p.bounds.time),
+      t:     reb(p.bounds.t),
+      speed: reb(p.bounds.speed),
+      climb: reb(p.bounds.climb),
+      tec:   reb(p.bounds.tec),
+    }
+    return track
   }
 }
 

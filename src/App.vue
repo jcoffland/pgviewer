@@ -2,9 +2,8 @@
 import GlobeViewer    from './components/GlobeViewer.vue'
 import AltitudeChart  from './components/AltitudeChart.vue'
 import TrackControls  from './components/TrackControls.vue'
-import {parseIgc}     from './igc/index.js'
+import {parseInWorker}     from './igc/parsePool.js'
 import {computeScore} from './igc/score.js'
-import {trailingAvgSpeeds} from './igc/avgSpeed.js'
 import {COLORINGS}    from './igc/colorings.js'
 import {pack, unpack} from './share/bundle.js'
 import {uploadBlob, fetchById} from './share/backend.js'
@@ -55,6 +54,7 @@ export default {
       settingsOpen:     false,
       aboutOpen:        false,
       mode2D:           false,
+      flightSort:       'start',  // 'start' | 'points' | 'airtime' | 'filename'
       selectedFlightId: null,
       primaryColoring:  'climb',
       colorings:        COLORINGS,
@@ -71,17 +71,44 @@ export default {
     document.removeEventListener('fullscreenchange', this.onFullscreenChange)
   },
 
+  computed: {
+    // Flights ordered for display per the user's chosen sort key. The
+    // raw `flights` array preserves load order (which determines color
+    // assignment); this is only used for child components.
+    sortedFlights() {
+      const fs = [...this.flights]
+      const cmp = {
+        start: (a, b) => (a.track.t[0] || 0) - (b.track.t[0] || 0),
+        points: (a, b) => (b.score?.score || 0) - (a.score?.score || 0),
+        airtime: (a, b) => {
+          const da = a.track.t.length ? a.track.t[a.track.t.length - 1] - a.track.t[0] : 0
+          const db = b.track.t.length ? b.track.t[b.track.t.length - 1] - b.track.t[0] : 0
+          return db - da
+        },
+        filename: (a, b) =>
+          (a.track.filename || '').localeCompare(b.track.filename || ''),
+      }[this.flightSort] || ((a, b) => 0)
+      fs.sort(cmp)
+      return fs
+    },
+  },
+
   methods: {
     async addFiles(files) {
       this.parseErrors = []
       const added = []
       let baseId  = this.nextId()
+      // Skip files whose name matches one we've already loaded (or is a
+      // duplicate within this same batch).
+      const known = new Set(this.flights.map(f => f.track.filename))
       for (const file of files) {
+        if (known.has(file.name)) continue
+        known.add(file.name)
         try {
           const text  = await file.text()
           const index = this.flights.length + added.length
           const id    = baseId + added.length
-          added.push(this.makeFlight(file.name, text, id, index))
+          added.push(await this.makeFlight(file.name, text, id, index))
         } catch (e) {
           this.parseErrors.push({name: file.name, msg: e.message})
         }
@@ -94,11 +121,12 @@ export default {
     },
 
     // Build a flight object from raw IGC text. `index` is the position
-    // in the resulting array, used for color cycling.
-    makeFlight(name, text, id, index) {
-      const track = parseIgc(text, name)
+    // in the resulting array, used for color cycling. Parsing and
+    // analysis run in a Web Worker so the main thread stays responsive
+    // when many files are loaded at once.
+    async makeFlight(name, text, id, index) {
+      const {track, avgSpeeds} = await parseInWorker(name, text)
       const color = FLIGHT_COLORS[index % FLIGHT_COLORS.length]
-      const avgSpeeds = trailingAvgSpeeds(track, 300)
       const flight = {id, track, color, hidden: false, text, avgSpeeds,
                       terrainHeights: null, score: null}
       // Defer scoring well past initial render so it can't block share-load
@@ -234,11 +262,14 @@ export default {
         const flights = await unpack(blob)
         const added   = []
         let baseId    = this.nextId()
+        const known   = new Set(this.flights.map(f => f.track.filename))
         for (const f of flights) {
+          if (known.has(f.name)) continue
+          known.add(f.name)
           try {
             const index = this.flights.length + added.length
             const newId = baseId + added.length
-            added.push(this.makeFlight(f.name, f.text, newId, index))
+            added.push(await this.makeFlight(f.name, f.text, newId, index))
           } catch (e) {
             this.parseErrors.push({name: f.name, msg: e.message})
           }
@@ -262,7 +293,7 @@ export default {
 .app
   .main
     track-controls.controls(
-      :flights='flights',
+      :flights='sortedFlights',
       :selected-id='selectedFlightId',
       :collapsed='collapsedSide',
       :parse-errors='parseErrors',
@@ -277,7 +308,7 @@ export default {
     .viewer-area
       globe-viewer.viewer(
         ref='globe',
-        :flights='flights',
+        :flights='sortedFlights',
         :selected-id='selectedFlightId',
         :primary-coloring='primaryColoring',
         :show-shadow='showShadow',
@@ -326,7 +357,7 @@ export default {
           info(:size='16')
 
   altitude-chart.chart(
-    :flights='flights',
+    :flights='sortedFlights',
     :selected-id='selectedFlightId',
     :collapsed='collapsedChart',
     :hover-time='hoverTime',
@@ -346,6 +377,14 @@ export default {
 
   .modal-overlay(v-if='settingsOpen', @click.self='settingsOpen = false')
     .modal.settings-modal
+      section
+        h3 {{ $t('Sort tracks by') }}
+        select(v-model='flightSort')
+          option(value='start')    {{ $t('Start time') }}
+          option(value='points')   {{ $t('Points') }}
+          option(value='airtime')  {{ $t('Airtime') }}
+          option(value='filename') {{ $t('Filename') }}
+
       section
         h3 {{ $t('Selected track coloring') }}
         select(v-model='primaryColoring')

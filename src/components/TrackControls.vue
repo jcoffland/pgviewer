@@ -38,6 +38,12 @@ export default {
       return parts.length ? parts.join(' · ') : t.filename
     },
 
+    legendTitle(f) {
+      const ts = f.track.t
+      if (!ts.length) return this.legendFor(f)
+      return `${this.legendFor(f)} - ${this.dateStr(ts[0])}`
+    },
+
     distanceKm(f) {
       // Prefer the optimized XC scoring distance when available; else fall
       // back to the cumulative haversine distance along the track.
@@ -159,7 +165,7 @@ export default {
           .error(v-for='e in parseErrors', :key='e.name')
             | {{ e.name }}: {{ e.msg }}
 
-      section(v-if='flights.length')
+      section.tracks-section(v-if='flights.length')
         h3 {{ $t('Tracks') }}
 
         .track-list
@@ -169,7 +175,7 @@ export default {
             :class='{selected: f.id == selectedId, dim: f.hidden}',
             @click='onRowClick(f.id)')
             .swatch(:style='{background: f.color}')
-            .name(:title='legendFor(f)') {{ legendFor(f) }}
+            .name(:title='legendTitle(f)') {{ legendFor(f) }}
             button.icon.row-btn(
               :title='f.hidden ? $t("Show track") : $t("Hide track")',
               @click.stop='$emit("toggle-hidden", f.id)')
@@ -281,8 +287,29 @@ export default {
 
   .body
     flex 1
-    overflow-y auto
+    min-height 0
+    display flex
+    flex-direction column
     padding 12px
+    gap 12px
+    overflow hidden
+
+    > section
+      flex-shrink 0
+      margin 0
+
+    > section.tracks-section
+      display flex
+      flex-direction column
+      min-height 0
+      flex 0 1 auto
+
+      h3
+        flex-shrink 0
+        margin 0 0 6px
+
+    > section.detail-section
+      flex-shrink 0
 
   .errors
     margin-top 6px
@@ -296,6 +323,7 @@ export default {
     display flex
     gap 6px
     margin-top 8px
+    flex-shrink 0
 
     .action-btn
       flex 1
@@ -364,7 +392,6 @@ export default {
     border 1px solid #333
     border-radius 4px
     padding 8px
-    margin-bottom 8px
     font-size 12px
     box-sizing border-box
 
@@ -411,6 +438,21 @@ export default {
   .track-list
     display flex
     flex-direction column
+    flex 1 1 auto
+    min-height 0
+    overflow-y auto
+    scrollbar-width thin
+    scrollbar-color #444 transparent
+
+    &::-webkit-scrollbar
+      width 6px
+
+    &::-webkit-scrollbar-thumb
+      background #444
+      border-radius 3px
+
+    &::-webkit-scrollbar-track
+      background transparent
 
   .track-row
     display flex

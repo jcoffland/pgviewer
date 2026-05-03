@@ -88,8 +88,7 @@ export default {
       const d = new Date(unix * 1000)
       const hh = String(d.getUTCHours()).padStart(2, '0')
       const mm = String(d.getUTCMinutes()).padStart(2, '0')
-      const ss = String(d.getUTCSeconds()).padStart(2, '0')
-      return `${hh}:${mm}:${ss}`
+      return `${hh}:${mm}`
     },
 
     // Binary search: index of t-array entry closest to target.
@@ -325,7 +324,7 @@ export default {
     inset 0
 
   .hover-table
-    width 175px
+    width 130px
     flex-shrink 0
     border-right 1px solid #333
     background #1a1a1a
@@ -337,12 +336,12 @@ export default {
 
     .hover-row
       display flex
-      gap 6px
+      gap 4px
       white-space nowrap
 
       .k
         color #888
-        min-width 60px
+        min-width 50px
 
       .v
         flex 1

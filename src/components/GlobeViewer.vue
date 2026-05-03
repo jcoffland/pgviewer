@@ -179,7 +179,18 @@ export default {
         const wantKey = this.coloringFor(f)
         let layer = this.layers.get(f.id)
         if (!layer) {
-          layer = new FlightLayer(f, scales, wantKey)
+          const c0 = f.track.coords[0]
+          console.log('[sync] new layer', f.track.filename,
+            'len:', f.track.coords.length,
+            'c0 lat:', c0.lat, 'lon:', c0.lon,
+            'c0.lonDeg:', c0.lonDeg, 'c0.latDeg:', c0.latDeg,
+            'isCoord:', c0.constructor && c0.constructor.name)
+          try {
+            layer = new FlightLayer(f, scales, wantKey)
+          } catch (e) {
+            console.error('[sync] FlightLayer ctor threw', f.track.filename, e)
+            throw e
+          }
           this.layers.set(f.id, layer)
           layer.attach(this.viewer)
           added.push(layer)
@@ -223,6 +234,14 @@ export default {
     async sampleTerrainForFlight(flight) {
       const coords = flight.track.coords
       if (coords.length < 2) return
+      const c0 = coords[0]
+      console.log('[sampleTerrain]', flight.track.filename,
+        'len:', coords.length,
+        'c0:', c0,
+        'ctor:', c0.constructor && c0.constructor.name,
+        'lat:', c0.lat, 'lon:', c0.lon, 'ele:', c0.ele,
+        'lonDeg:', c0.lonDeg, 'latDeg:', c0.latDeg,
+        'proto:', Object.getPrototypeOf(c0))
       const N = Math.min(500, coords.length)
       const sampleIdx = []
       const carto     = []
