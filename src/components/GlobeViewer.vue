@@ -435,12 +435,13 @@ export default {
       for (const e of this.hoverEntities) this.viewer.entities.remove(e)
       this.hoverEntities = []
       if (this.hoverTime == null || !this.flights.length) return
-      const t  = this.hoverTime | 0
-      const dt = new Date(this.hoverTime * 1000)
+      // hoverTime is time-of-day (seconds since the chart's shared
+      // midnight). Convert to absolute per flight via track.dayOffset.
       for (const f of this.flights) {
+        const t  = (this.hoverTime + f.track.dayOffset) | 0
         const tt = f.track.t
         if (t < tt[0] || tt[tt.length - 1] < t) continue
-        const c = f.track.coordAt(dt)
+        const c = f.track.coordAt(new Date(t * 1000))
         this.hoverEntities.push(this.viewer.entities.add({
           position: Cesium.Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele),
           point: {

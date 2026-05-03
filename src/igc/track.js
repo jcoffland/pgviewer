@@ -108,6 +108,10 @@ export class Track {
   constructor(coords, opts = {}) {
     this.coords = Track._filter(coords)
     this.t = this.coords.map(c => (c.dt.getTime() / 1000) | 0)
+    // Day offset: start of the UTC day at the first fix. Used by chart /
+    // hover code to align flights from different days on a shared time-of-
+    // day axis without altering absolute timestamps.
+    this.dayOffset   = this.t.length ? this.t[0] - (this.t[0] % 86400) : 0
     this.filename    = opts.filename    || null
     this.pilotName   = opts.pilotName   || null
     this.gliderType  = opts.gliderType  || null

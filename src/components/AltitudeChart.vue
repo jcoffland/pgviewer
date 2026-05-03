@@ -46,7 +46,10 @@ export default {
       if (!f || this.hoverTime == null) return null
       const t = f.track.t
       if (t.length < 2) return null
-      const i = this.nearestIndex(t, this.hoverTime)
+      // hoverTime is time-of-day relative to dayOffset; convert back to
+      // this flight's absolute time before looking up the index.
+      const target = this.hoverTime + f.track.dayOffset
+      const i = this.nearestIndex(t, target)
       const c = f.track.coords[i]
       const terr = f.terrainHeights ? f.terrainHeights[i] : null
       const climb = f.track.climb[Math.min(i, f.track.climb.length - 1)]
@@ -176,20 +179,23 @@ export default {
 
     // uPlot wants an aligned time axis: a single sorted time array shared
     // by all series, with nulls where a flight has no sample at that time.
-    // Easy version: union of all flights' t arrays, then for each flight,
-    // a series with values at its own t and nulls elsewhere.
+    // We shift each flight's timestamps by its dayOffset so flights from
+    // different days line up on a common time-of-day axis.
     buildData() {
       const flights = this.displayFlights
       const allT = new Set()
-      for (const f of flights)
-        for (const t of f.track.t) allT.add(t)
+      for (const f of flights) {
+        const off = f.track.dayOffset
+        for (const t of f.track.t) allT.add(t - off)
+      }
       const xs = [...allT].sort((a, b) => a - b)
 
       const flightSeries = flights.map(f => {
+        const off    = f.track.dayOffset
         const ys     = new Array(xs.length).fill(null)
         const tMap   = new Map()
         for (let i = 0; i < f.track.t.length; i++)
-          tMap.set(f.track.t[i], f.track.coords[i].ele)
+          tMap.set(f.track.t[i] - off, f.track.coords[i].ele)
         for (let i = 0; i < xs.length; i++) {
           const v = tMap.get(xs[i])
           if (v != null) ys[i] = v
@@ -201,10 +207,11 @@ export default {
       const first = flights[0]
       const terrainSeries = []
       if (isSelected && first && first.terrainHeights) {
+        const off  = first.track.dayOffset
         const ys   = new Array(xs.length).fill(null)
         const tMap = new Map()
         for (let i = 0; i < first.track.t.length; i++)
-          tMap.set(first.track.t[i], first.terrainHeights[i])
+          tMap.set(first.track.t[i] - off, first.terrainHeights[i])
         for (let i = 0; i < xs.length; i++) {
           const v = tMap.get(xs[i])
           if (v != null) ys[i] = v
