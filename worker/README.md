@@ -50,7 +50,7 @@ lifecycle expiration.
 
 - `HEAD /<hash>.bin` — 200 if object exists, 404 otherwise.
 - `PUT /<hash>.bin` — store body. Returns `{ok: true, existed: true|false}`.
-  Body capped at 2 MiB.
+  Body capped at 5 MiB.
 - `GET /<hash>.bin` — return the stored bytes.
 - `GET /list?token=<ADMIN_TOKEN>` — admin HTML listing all objects, newest
   first, each linking to the app at `APP_URL/#v1=<hash>`. Token in URL

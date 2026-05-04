@@ -16,7 +16,7 @@ import {Maximize, Minimize, Crosshair, Settings, Info}
 const SHARE_HASH_PREFIX = '#v1='
 
 // Hard cap on share bundle size, matching the worker's MAX_BODY_BYTES.
-const MAX_SHARE_BYTES = 2 * 1024 * 1024
+const MAX_SHARE_BYTES = 5 * 1024 * 1024
 
 
 // Per-flight color cycle.
@@ -50,6 +50,7 @@ export default {
       // null | {state: 'uploading'} | {state: 'ok', url} | {state: 'error', msg}
       shareDialog:      null,
       loadingShare:     false,
+      loadingFiles:     false,
       langOpen:         false,
       settingsOpen:     false,
       aboutOpen:        false,
@@ -107,22 +108,27 @@ export default {
       }
       if (!incoming.length) return
 
-      const baseId = this.nextId()
-      const baseIx = this.flights.length
-      const results = await Promise.all(incoming.map(async (file, k) => {
-        try {
-          const text = await file.text()
-          return await this.makeFlight(file.name, text, baseId + k, baseIx + k)
-        } catch (e) {
-          this.parseErrors.push({name: file.name, msg: e.message})
-          return null
+      this.loadingFiles = true
+      try {
+        const baseId = this.nextId()
+        const baseIx = this.flights.length
+        const results = await Promise.all(incoming.map(async (file, k) => {
+          try {
+            const text = await file.text()
+            return await this.makeFlight(file.name, text, baseId + k, baseIx + k)
+          } catch (e) {
+            this.parseErrors.push({name: file.name, msg: e.message})
+            return null
+          }
+        }))
+        const added = results.filter(Boolean)
+        if (added.length) {
+          this.flights = [...this.flights, ...added]
+          if (this.selectedFlightId == null) this.selectedFlightId = added[0].id
+          this.clearShareHash()
         }
-      }))
-      const added = results.filter(Boolean)
-      if (added.length) {
-        this.flights = [...this.flights, ...added]
-        if (this.selectedFlightId == null) this.selectedFlightId = added[0].id
-        this.clearShareHash()
+      } finally {
+        this.loadingFiles = false
       }
     },
 
@@ -420,7 +426,7 @@ export default {
       .modal-actions
         button(@click='settingsOpen = false') {{ $t('Close') }}
 
-  .modal-overlay(v-if='loadingShare')
+  .modal-overlay(v-if='loadingShare || loadingFiles')
     .modal
       .pacifier
       .modal-text {{ $t('Loading flights…') }}

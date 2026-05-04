@@ -32,16 +32,17 @@ const hexToCesium  = hex            => Cesium.Color.fromCssColorString(hex)
 
 
 // Build a flat [lon, lat, ele, ...] degrees array from a track over the
-// half-open index range [a, b). Defaults to the whole track. Output is a
-// plain Array because Cesium's fromDegreesArrayHeights handles either,
-// but this avoids one extra allocation hop.
-const cartesians = (track, a = 0, b = track.lat.length) => {
-  const out = new Array((b - a) * 3)
+// given list of fix indices. Defaults to the track's decimated render
+// index list. Output goes through Cesium.fromDegreesArrayHeights.
+const cartesians = (track, idxs = track.renderIdx) => {
+  const n = idxs.length
+  const out = new Array(n * 3)
   let k = 0
-  for (let i = a; i < b; i++) {
-    out[k++] = track.lon[i] * 180 / Math.PI
-    out[k++] = track.lat[i] * 180 / Math.PI
-    out[k++] = track.ele[i]
+  for (let i = 0; i < n; i++) {
+    const j = idxs[i]
+    out[k++] = track.lon[j] * 180 / Math.PI
+    out[k++] = track.lat[j] * 180 / Math.PI
+    out[k++] = track.ele[j]
   }
   return Cesium.Cartesian3.fromDegreesArrayHeights(out)
 }
@@ -102,17 +103,19 @@ const segmentValue = (track, key, i) => {
 
 // ---------- track polyline collection ---------------------------------
 
-// One polyline per maximal run of consecutive segments sharing a color
-// bucket. Returns a PolylineCollection ready to add to scene.primitives.
+// One polyline per maximal run of consecutive (decimated) segments sharing
+// a color bucket. Returns a PolylineCollection ready to add to
+// scene.primitives.
 const buildTrackCollection = (flight, key, scale) => {
   const coll  = new Cesium.PolylineCollection()
   const track = flight.track
-  const n     = track.lat.length
-  if (n < 2) return coll
+  const idxs  = track.renderIdx
+  const m     = idxs.length
+  if (m < 2) return coll
 
   if (key == 'solid_color' || !scale) {
     coll.add({
-      positions: cartesians(track),
+      positions: cartesians(track, idxs),
       width:     TRACK_WIDTH,
       material:  Cesium.Material.fromType('Color',
         {color: hexToCesium(flight.color)}),
@@ -120,11 +123,14 @@ const buildTrackCollection = (flight, key, scale) => {
     return coll
   }
 
-  // Discretize each segment to a color bucket, then group consecutive runs
-  // sharing the same bucket into a single polyline.
-  const buckets = new Array(n - 1)
-  for (let i = 0; i < buckets.length; i++)
-    buckets[i] = scale.discretize(segmentValue(track, key, i), N_BUCKETS)
+  // Bucket each render segment by the segmentValue at its midpoint
+  // (collapsed segments shared similar geometry, so the midpoint is
+  // representative for color purposes).
+  const buckets = new Array(m - 1)
+  for (let i = 0; i < buckets.length; i++) {
+    const mid = (idxs[i] + idxs[i + 1]) >> 1
+    buckets[i] = scale.discretize(segmentValue(track, key, mid), N_BUCKETS)
+  }
 
   // Pre-compute the 32 colors so we don't recompute per run.
   const colors = []
@@ -134,9 +140,9 @@ const buildTrackCollection = (flight, key, scale) => {
   let runStart = 0
   for (let i = 1; i <= buckets.length; i++) {
     if (i == buckets.length || buckets[i] != buckets[runStart]) {
-      // run [runStart, i) covers indices [runStart, i] inclusive
+      // Render segments [runStart, i) cover idxs entries [runStart, i].
       coll.add({
-        positions: cartesians(track, runStart, i + 1),
+        positions: cartesians(track, idxs.subarray(runStart, i + 1)),
         width:     TRACK_WIDTH,
         material:  Cesium.Material.fromType('Color',
           {color: colors[buckets[runStart]]}),
@@ -372,13 +378,19 @@ const buildTask = flight => {
 // terrain. Without it, Cesium clamps to the ellipsoid surface.
 const buildShadowWall = flight => {
   const track = flight.track
-  if (track.lat.length < 2) return []
+  const idxs  = track.renderIdx
+  if (idxs.length < 2) return []
   const wall = {
-    positions: cartesians(track),
+    positions: cartesians(track, idxs),
     material:  SHADOW_FILL,
     outline:   false,
   }
-  if (flight.terrainHeights) wall.minimumHeights = flight.terrainHeights
+  if (flight.terrainHeights) {
+    const heights = new Float32Array(idxs.length)
+    for (let i = 0; i < idxs.length; i++)
+      heights[i] = flight.terrainHeights[idxs[i]]
+    wall.minimumHeights = heights
+  }
   return [new Cesium.Entity({wall})]
 }
 
@@ -386,49 +398,55 @@ const buildShadowWall = flight => {
 // ---------- FlightLayer ------------------------------------------------
 
 // Holds all scene objects for one flight. The viewer calls attach() once,
-// detach() to remove. Group visibility is toggled via setVisible(). When
-// the coloring choice changes, the viewer calls rebuildTrack().
+// detach() to remove. Decoration entity groups (shadow wall, altitude /
+// time marks, thermals/glides/dives, task) are built lazily on first
+// visibility request and cached, so a flight that's never selected costs
+// only its track polylines.
+const ENTITY_BUILDERS = {
+  shadowWall:    (f, scales) => buildShadowWall(f),
+  altitudeMarks: (f, scales) => buildAltitudeMarks(f, scales.altitude),
+  timeMarks:     (f, scales) => buildTimeMarks(f),
+  thermals:      (f, scales) => buildAnalysis(f, f.track.thermals, THERMAL_COLOR, 'thermal'),
+  glides:        (f, scales) => buildAnalysis(f, f.track.glides,   GLIDE_COLOR,   'glide'),
+  dives:         (f, scales) => buildAnalysis(f, f.track.dives,    DIVE_COLOR,    'dive'),
+  task:          (f, scales) => buildTask(f),
+}
+
+
 export class FlightLayer {
   constructor(flight, scales, coloringKey) {
     this.flight = flight
     this.scales = scales
     this.coloringKey = coloringKey
+    this.viewer = null
 
-    // Primitive collections (added to scene.primitives).
-    this.trackColl  = coloringKey == 'hidden'
+    this.trackColl = coloringKey == 'hidden'
       ? new Cesium.PolylineCollection()
       : buildTrackCollection(flight, coloringKey, scales[coloringKey])
 
-    // Entity groups (added to viewer.entities).
+    // null entries are built on first visibility request.
     this.entityGroups = {
-      shadowWall:    buildShadowWall(flight),
-      altitudeMarks: buildAltitudeMarks(flight, scales.altitude),
-      timeMarks:     buildTimeMarks(flight),
-      thermals:      buildAnalysis(flight, flight.track.thermals, THERMAL_COLOR, 'thermal'),
-      glides:        buildAnalysis(flight, flight.track.glides,   GLIDE_COLOR,   'glide'),
-      dives:         buildAnalysis(flight, flight.track.dives,    DIVE_COLOR,    'dive'),
-      task:          buildTask(flight),
+      shadowWall: null, altitudeMarks: null, timeMarks: null,
+      thermals: null, glides: null, dives: null, task: null,
     }
-
-    this.attached = false
   }
 
 
   attach(viewer) {
-    if (this.attached) return
+    if (this.viewer) return
+    this.viewer = viewer
     viewer.scene.primitives.add(this.trackColl)
     for (const ents of Object.values(this.entityGroups))
-      for (const e of ents) viewer.entities.add(e)
-    this.attached = true
+      if (ents) for (const e of ents) viewer.entities.add(e)
   }
 
 
   detach(viewer) {
-    if (!this.attached) return
+    if (!this.viewer) return
     viewer.scene.primitives.remove(this.trackColl)
     for (const ents of Object.values(this.entityGroups))
-      for (const e of ents) viewer.entities.remove(e)
-    this.attached = false
+      if (ents) for (const e of ents) viewer.entities.remove(e)
+    this.viewer = null
   }
 
 
@@ -436,22 +454,35 @@ export class FlightLayer {
   // a single primitive replacement, not thousands of entity ops.
   rebuildTrack(viewer, coloringKey) {
     this.coloringKey = coloringKey
-    if (this.attached) viewer.scene.primitives.remove(this.trackColl)
+    if (this.viewer) viewer.scene.primitives.remove(this.trackColl)
     this.trackColl = coloringKey == 'hidden'
       ? new Cesium.PolylineCollection()
       : buildTrackCollection(this.flight, coloringKey, this.scales[coloringKey])
-    if (this.attached) viewer.scene.primitives.add(this.trackColl)
+    if (this.viewer) viewer.scene.primitives.add(this.trackColl)
   }
 
 
-  // Rebuild the shadow wall after terrain heights arrive (so the bottom
-  // of the wall follows ground rather than the ellipsoid).
+  // Rebuild the shadow wall after terrain heights arrive. No-op if
+  // shadowWall hasn't been built yet (next ensure will pick up terrain).
   rebuildShadowWall(viewer) {
     const old = this.entityGroups.shadowWall
-    if (this.attached) for (const e of old) viewer.entities.remove(e)
-    this.entityGroups.shadowWall = buildShadowWall(this.flight)
-    for (const e of this.entityGroups.shadowWall) e.show = old.length ? old[0].show : false
-    if (this.attached) for (const e of this.entityGroups.shadowWall) viewer.entities.add(e)
+    if (!old) return
+    const wasShown = old.length ? old[0].show : false
+    if (this.viewer) for (const e of old) viewer.entities.remove(e)
+    const ents = buildShadowWall(this.flight)
+    for (const e of ents) e.show = wasShown
+    this.entityGroups.shadowWall = ents
+    if (this.viewer) for (const e of ents) viewer.entities.add(e)
+  }
+
+
+  // Build a group lazily and add to viewer if attached.
+  _ensure(group) {
+    if (this.entityGroups[group]) return this.entityGroups[group]
+    const ents = ENTITY_BUILDERS[group](this.flight, this.scales)
+    this.entityGroups[group] = ents
+    if (this.viewer) for (const e of ents) this.viewer.entities.add(e)
+    return ents
   }
 
 
@@ -461,12 +492,14 @@ export class FlightLayer {
 
 
   setShadowVisible(v) {
-    for (const e of this.entityGroups.shadowWall) e.show = v
+    if (!v && !this.entityGroups.shadowWall) return
+    for (const e of this._ensure('shadowWall')) e.show = v
   }
 
 
   setEntityGroupVisible(group, v) {
-    for (const e of this.entityGroups[group]) e.show = v
+    if (!v && !this.entityGroups[group]) return
+    for (const e of this._ensure(group)) e.show = v
   }
 
 
