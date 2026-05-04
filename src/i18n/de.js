@@ -3,7 +3,6 @@
 export default {
   'Files':                                'Dateien',
   'Layers':                               'Ebenen',
-  'Analysis':                             'Analyse',
   'Flights':                              'Flüge',
   'Tracks':                               'Tracks',
   'Sort tracks by':                       'Tracks sortieren nach',
@@ -36,8 +35,6 @@ export default {
   'About':                                'Über',
 
   'Shadow':                               'Schatten',
-  'Altitude marks':                       'Höhenmarken',
-  'Time marks':                           'Zeitmarken',
   'Waypoints':                            'Wegpunkte',
 
   'Thermals':                             'Thermik',

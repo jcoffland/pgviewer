@@ -34,13 +34,11 @@ export default {
     return {
       flights:          [],
       showShadow:       false,
-      showAltitudeMarks:false,
-      showTimeMarks:    false,
       showWaypoints:    false,
       showThermals:     false,
       showGlides:       false,
       showDives:        false,
-      showRoute:        false,
+      showRoute:        true,
       hoverTime:        null,    // unix seconds; chart→viewer cursor sync
       parseErrors:      [],
       collapsedSide:    false,
@@ -315,8 +313,6 @@ export default {
         :selected-id='selectedFlightId',
         :primary-coloring='primaryColoring',
         :show-shadow='showShadow',
-        :show-altitude-marks='showAltitudeMarks',
-        :show-time-marks='showTimeMarks',
         :show-waypoints='showWaypoints',
         :show-thermals='showThermals',
         :show-glides='showGlides',
@@ -381,6 +377,8 @@ export default {
 
   .modal-overlay(v-if='settingsOpen', @click.self='settingsOpen = false')
     .modal.settings-modal
+      .modal-title {{ $t('Settings') }}
+
       section
         h3 {{ $t('Sort tracks by') }}
         select(v-model='flightSort')
@@ -403,24 +401,14 @@ export default {
         h3 {{ $t('Layers') }}
         .options
           label.option
+            input(type='checkbox', v-model='showRoute')
+            | {{ $t('Route') }}
+          label.option
             input(type='checkbox', v-model='showShadow')
             | {{ $t('Shadow') }}
           label.option
-            input(type='checkbox', v-model='showAltitudeMarks')
-            | {{ $t('Altitude marks') }}
-          label.option
-            input(type='checkbox', v-model='showTimeMarks')
-            | {{ $t('Time marks') }}
-          label.option
             input(type='checkbox', v-model='showWaypoints')
             | {{ $t('Waypoints') }}
-          label.option
-            input(type='checkbox', v-model='showRoute')
-            | {{ $t('Route') }}
-
-      section
-        h3 {{ $t('Analysis') }}
-        .options
           label.option
             input(type='checkbox', v-model='showThermals')
             | {{ $t('Thermals') }}
@@ -587,6 +575,11 @@ export default {
         animation spin 0.8s linear infinite
 
     .settings-modal
+      .modal-title
+        font-size 16px
+        font-weight 600
+        margin-bottom 4px
+
       section
         h3
           margin 0 0 8px 0

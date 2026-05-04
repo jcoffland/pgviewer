@@ -4,7 +4,6 @@ export default {
   // Section headers
   'Files':                                'Tiedostot',
   'Layers':                               'Tasot',
-  'Analysis':                             'Analyysi',
   'Flights':                              'Lennot',
   'Tracks':                               'Reitit',
   'Sort tracks by':                       'Lajittele',
@@ -38,11 +37,8 @@ export default {
 
   // Layer toggles
   'Shadow':                               'Varjo',
-  'Altitude marks':                       'Korkeusmerkit',
-  'Time marks':                           'Aikamerkit',
   'Waypoints':                            'Reittipisteet',
 
-  // Analysis toggles + labels
   'Thermals':                             'Termiikit',
   'Glides':                               'Liidot',
   'Dives':                                'Syöksyt',

@@ -11,13 +11,11 @@ const CAMERA_PITCH = -Cesium.Math.toRadians(45)
 
 // UI flag → entity-group name on the FlightLayer.
 const TOGGLE_MAP = {
-  showAltitudeMarks: 'altitudeMarks',
-  showTimeMarks:     'timeMarks',
-  showWaypoints:     'task',
-  showThermals:      'thermals',
-  showGlides:        'glides',
-  showDives:         'dives',
-  showRoute:         'route',
+  showWaypoints: 'task',
+  showThermals:  'thermals',
+  showGlides:    'glides',
+  showDives:     'dives',
+  showRoute:     'route',
 }
 
 
@@ -27,8 +25,6 @@ export default {
     selectedId:        {default: null},
     primaryColoring:   {type: String, default: 'climb'},
     showShadow:        Boolean,
-    showAltitudeMarks: Boolean,
-    showTimeMarks:     Boolean,
     showWaypoints:     Boolean,
     showThermals:      Boolean,
     showGlides:        Boolean,
@@ -110,8 +106,6 @@ export default {
     selectedId:        'syncFlights',
     primaryColoring:   'syncFlights',
     showShadow:        'syncVisibility',
-    showAltitudeMarks: 'syncVisibility',
-    showTimeMarks:     'syncVisibility',
     showWaypoints:     'syncVisibility',
     showThermals:      'syncVisibility',
     showGlides:        'syncVisibility',
@@ -265,7 +259,7 @@ export default {
         if (!layer) continue
         const isSelected = f.id == this.selectedId
         layer.setTrackVisible(!f.hidden)
-        layer.setShadowVisible(isSelected && this.showShadow)
+        layer.setShadowVisible(isSelected && this.showShadow && !this.mode2D)
         for (const [flag, group] of Object.entries(TOGGLE_MAP))
           layer.setEntityGroupVisible(group, isSelected && this[flag])
       }
@@ -343,6 +337,7 @@ export default {
       } else
         ssc.rotateEventTypes = this._defaultRotateEvents
       this.topoLayer.show = this.mode2D
+      this.syncVisibility()
       this.flyToAll()
     },
 

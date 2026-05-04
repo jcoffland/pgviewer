@@ -21,8 +21,7 @@ export const TURNPOINT_ICON = enc(
 // 22x22. Green disc with centered equilateral triangle pointing right.
 export const START_ICON = enc(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="22" height="22">' +
-  '<circle cx="11" cy="11" r="10" fill="#000"/>' +
-  '<circle cx="11" cy="11" r="9" fill="#1a8a3a"/>' +
+  '<circle cx="11" cy="11" r="10" fill="#1a8a3a"/>' +
   '<path d="M7.83 5.5 L17.35 11 L7.83 16.5 Z" fill="#fff"/>' +
   '</svg>')
 
@@ -30,7 +29,6 @@ export const START_ICON = enc(
 // 22x22. Red disc with white X (rounded ends).
 export const END_ICON = enc(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22" width="22" height="22">' +
-  '<circle cx="11" cy="11" r="10" fill="#000"/>' +
-  '<circle cx="11" cy="11" r="9" fill="#c4302b"/>' +
+  '<circle cx="11" cy="11" r="10" fill="#c4302b"/>' +
   '<path d="M7 7 L15 15 M15 7 L7 15" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>' +
   '</svg>')

@@ -10,7 +10,7 @@ import * as Cesium from 'cesium'
 import {
   Bounds, Scale, ZeroCenteredScale,
   defaultGradient, bilinearGradient,
-  salient2, datetimeFloor, circleCoords,
+  circleCoords,
 } from '../igc/index.js'
 import {TURNPOINT_ICON, START_ICON, END_ICON} from '../igc/routeIcons.js'
 
@@ -18,11 +18,9 @@ import {TURNPOINT_ICON, START_ICON, END_ICON} from '../igc/routeIcons.js'
 const TRACK_WIDTH       = 2
 const ANALYSIS_WIDTH    = 3
 const TASK_WIDTH        = 1
-const ROUTE_WIDTH       = 3
 const N_BUCKETS         = 32
 
 const SHADOW_FILL       = Cesium.Color.fromCssColorString('#000000').withAlpha(0.3)
-const TIME_MARK_COLOR   = Cesium.Color.fromCssColorString('#33ffff')
 const THERMAL_COLOR     = Cesium.Color.fromCssColorString('#ff3333')
 const GLIDE_COLOR       = Cesium.Color.fromCssColorString('#33ff33')
 const DIVE_COLOR        = Cesium.Color.fromCssColorString('#3333ff')
@@ -150,92 +148,6 @@ const buildTrackCollection = (flight, key, scale) => {
 
 
 // ---------- entity-based decoration -----------------------------------
-
-const altitudeEntity = (lonDeg, latDeg, ele, color) => new Cesium.Entity({
-  position: Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, ele),
-  point: {
-    pixelSize:    6,
-    color,
-    outlineColor: Cesium.Color.BLACK,
-    outlineWidth: 1,
-  },
-  label: {
-    text:            ele.toFixed(0) + 'm',
-    font:            '11px sans-serif',
-    fillColor:       Cesium.Color.WHITE,
-    outlineColor:    Cesium.Color.BLACK,
-    outlineWidth:    2,
-    style:           Cesium.LabelStyle.FILL_AND_OUTLINE,
-    pixelOffset:     new Cesium.Cartesian2(8, 0),
-    showBackground:  true,
-    backgroundColor: Cesium.Color.BLACK.withAlpha(0.5),
-  },
-})
-
-
-const buildAltitudeMarks = (flight, scale) => {
-  const track = flight.track
-  if (!track.elevationData) return []
-  const picks = salient2(track.ele, [100, 50, 10])
-  const out   = []
-  for (const [i] of picks) {
-    const ele   = track.ele[i]
-    const color = scale ? rgbaToCesium(scale.color(ele)) : Cesium.Color.WHITE
-    out.push(altitudeEntity(track.lonDeg(i), track.latDeg(i), ele, color))
-  }
-  return out
-}
-
-
-const formatHHMM = dt => {
-  const h = String(dt.getUTCHours()).padStart(2, '0')
-  const m = String(dt.getUTCMinutes()).padStart(2, '0')
-  return h + ':' + m
-}
-
-
-const timeEntity = (coord, dt) => new Cesium.Entity({
-  position: Cesium.Cartesian3.fromDegrees(coord.lonDeg, coord.latDeg, coord.ele),
-  point: {
-    pixelSize:    6,
-    color:        TIME_MARK_COLOR,
-    outlineColor: Cesium.Color.BLACK,
-    outlineWidth: 1,
-  },
-  label: {
-    text:            formatHHMM(dt),
-    font:            '11px sans-serif',
-    fillColor:       Cesium.Color.WHITE,
-    outlineColor:    Cesium.Color.BLACK,
-    outlineWidth:    2,
-    style:           Cesium.LabelStyle.FILL_AND_OUTLINE,
-    pixelOffset:     new Cesium.Cartesian2(8, 0),
-    showBackground:  true,
-    backgroundColor: Cesium.Color.BLACK.withAlpha(0.5),
-  },
-})
-
-
-const buildTimeMarks = flight => {
-  const track = flight.track
-  const n     = track.lat.length
-  if (n < 2) return []
-  const out  = []
-  const step = 300
-
-  const dtFirst = new Date(track.t[0] * 1000)
-  const dtLast  = new Date(track.t[n - 1] * 1000)
-  out.push(timeEntity(track.coord(0), dtFirst))
-  let dt = datetimeFloor(dtFirst, step)
-  while (dt <= dtFirst) dt = new Date(dt.getTime() + step * 1000)
-  while (dt < dtLast) {
-    out.push(timeEntity(track.coordAt(dt), dt))
-    dt = new Date(dt.getTime() + step * 1000)
-  }
-  out.push(timeEntity(track.coord(n - 1), dtLast))
-  return out
-}
-
 
 const buildAnalysis = (flight, slices, color, kind) => {
   if (!flight.track.elevationData || !slices.length) return []
@@ -396,11 +308,7 @@ const buildRoute = flight => {
   if (!route || !route.legs || !route.legs.length) return []
   const out = []
 
-  const lineMaterial = new Cesium.PolylineOutlineMaterialProperty({
-    color:        Cesium.Color.WHITE,
-    outlineColor: Cesium.Color.BLACK,
-    outlineWidth: 1,
-  })
+  const lineMaterial = Cesium.Color.WHITE
 
   for (const leg of route.legs) {
     out.push(new Cesium.Entity({
@@ -409,7 +317,7 @@ const buildRoute = flight => {
           leg.a.lon, leg.a.lat, leg.a.ele,
           leg.b.lon, leg.b.lat, leg.b.ele,
         ]),
-        width:    ROUTE_WIDTH,
+        width:    TRACK_WIDTH,
         material: lineMaterial,
       },
     }))
@@ -470,14 +378,12 @@ const buildRoute = flight => {
 // visibility request and cached, so a flight that's never selected costs
 // only its track polylines.
 const ENTITY_BUILDERS = {
-  shadowWall:    (f, scales) => buildShadowWall(f),
-  altitudeMarks: (f, scales) => buildAltitudeMarks(f, scales.altitude),
-  timeMarks:     (f, scales) => buildTimeMarks(f),
-  thermals:      (f, scales) => buildAnalysis(f, f.track.thermals, THERMAL_COLOR, 'thermal'),
-  glides:        (f, scales) => buildAnalysis(f, f.track.glides,   GLIDE_COLOR,   'glide'),
-  dives:         (f, scales) => buildAnalysis(f, f.track.dives,    DIVE_COLOR,    'dive'),
-  task:          (f, scales) => buildTask(f),
-  route:         (f, scales) => buildRoute(f),
+  shadowWall: (f, scales) => buildShadowWall(f),
+  thermals:   (f, scales) => buildAnalysis(f, f.track.thermals, THERMAL_COLOR, 'thermal'),
+  glides:     (f, scales) => buildAnalysis(f, f.track.glides,   GLIDE_COLOR,   'glide'),
+  dives:      (f, scales) => buildAnalysis(f, f.track.dives,    DIVE_COLOR,    'dive'),
+  task:       (f, scales) => buildTask(f),
+  route:      (f, scales) => buildRoute(f),
 }
 
 
@@ -494,8 +400,8 @@ export class FlightLayer {
 
     // null entries are built on first visibility request.
     this.entityGroups = {
-      shadowWall: null, altitudeMarks: null, timeMarks: null,
-      thermals: null, glides: null, dives: null, task: null, route: null,
+      shadowWall: null, thermals: null, glides: null, dives: null,
+      task: null, route: null,
     }
   }
 
