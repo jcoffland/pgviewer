@@ -74,12 +74,12 @@ export default {
     maxAltGain(f) {
       const ths = f.track.thermals
       if (!ths || !ths.length) return '—'
-      const coords = f.track.coords
+      const ele = f.track.ele
       let best = 0
       for (const [a, b] of ths) {
         let lo = Infinity, hi = -Infinity
         for (let i = a; i <= b; i++) {
-          const e = coords[i].ele
+          const e = ele[i]
           if (e < lo) lo = e
           if (hi < e) hi = e
         }

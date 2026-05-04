@@ -31,8 +31,20 @@ const rgbaToCesium = ([r, g, b, a]) => new Cesium.Color(r, g, b, a)
 const hexToCesium  = hex            => Cesium.Color.fromCssColorString(hex)
 
 
-const cartesians = coords => Cesium.Cartesian3.fromDegreesArrayHeights(
-  coords.flatMap(c => [c.lonDeg, c.latDeg, c.ele]))
+// Build a flat [lon, lat, ele, ...] degrees array from a track over the
+// half-open index range [a, b). Defaults to the whole track. Output is a
+// plain Array because Cesium's fromDegreesArrayHeights handles either,
+// but this avoids one extra allocation hop.
+const cartesians = (track, a = 0, b = track.lat.length) => {
+  const out = new Array((b - a) * 3)
+  let k = 0
+  for (let i = a; i < b; i++) {
+    out[k++] = track.lon[i] * 180 / Math.PI
+    out[k++] = track.lat[i] * 180 / Math.PI
+    out[k++] = track.ele[i]
+  }
+  return Cesium.Cartesian3.fromDegreesArrayHeights(out)
+}
 
 
 // ---------- bounds + scales -------------------------------------------
@@ -81,7 +93,7 @@ const segmentValue = (track, key, i) => {
     case 'climb':    return track.climb[i]
     case 'tec':      return track.tec[i]
     case 'speed':    return track.speed[i]
-    case 'altitude': return (track.coords[i].ele + track.coords[i + 1].ele) / 2
+    case 'altitude': return (track.ele[i] + track.ele[i + 1]) / 2
     case 'time':     return (track.t[i] + track.t[i + 1]) / 2
     default:         return null
   }
@@ -93,13 +105,14 @@ const segmentValue = (track, key, i) => {
 // One polyline per maximal run of consecutive segments sharing a color
 // bucket. Returns a PolylineCollection ready to add to scene.primitives.
 const buildTrackCollection = (flight, key, scale) => {
-  const coll   = new Cesium.PolylineCollection()
-  const coords = flight.track.coords
-  if (coords.length < 2) return coll
+  const coll  = new Cesium.PolylineCollection()
+  const track = flight.track
+  const n     = track.lat.length
+  if (n < 2) return coll
 
   if (key == 'solid_color' || !scale) {
     coll.add({
-      positions: cartesians(coords),
+      positions: cartesians(track),
       width:     TRACK_WIDTH,
       material:  Cesium.Material.fromType('Color',
         {color: hexToCesium(flight.color)}),
@@ -109,9 +122,9 @@ const buildTrackCollection = (flight, key, scale) => {
 
   // Discretize each segment to a color bucket, then group consecutive runs
   // sharing the same bucket into a single polyline.
-  const buckets = new Array(coords.length - 1)
+  const buckets = new Array(n - 1)
   for (let i = 0; i < buckets.length; i++)
-    buckets[i] = scale.discretize(segmentValue(flight.track, key, i), N_BUCKETS)
+    buckets[i] = scale.discretize(segmentValue(track, key, i), N_BUCKETS)
 
   // Pre-compute the 32 colors so we don't recompute per run.
   const colors = []
@@ -121,10 +134,9 @@ const buildTrackCollection = (flight, key, scale) => {
   let runStart = 0
   for (let i = 1; i <= buckets.length; i++) {
     if (i == buckets.length || buckets[i] != buckets[runStart]) {
-      // run [runStart, i) covers coords [runStart, i] inclusive
-      const runCoords = coords.slice(runStart, i + 1)
+      // run [runStart, i) covers indices [runStart, i] inclusive
       coll.add({
-        positions: cartesians(runCoords),
+        positions: cartesians(track, runStart, i + 1),
         width:     TRACK_WIDTH,
         material:  Cesium.Material.fromType('Color',
           {color: colors[buckets[runStart]]}),
@@ -138,8 +150,8 @@ const buildTrackCollection = (flight, key, scale) => {
 
 // ---------- entity-based decoration -----------------------------------
 
-const altitudeEntity = (coord, color) => new Cesium.Entity({
-  position: Cesium.Cartesian3.fromDegrees(coord.lonDeg, coord.latDeg, coord.ele),
+const altitudeEntity = (lonDeg, latDeg, ele, color) => new Cesium.Entity({
+  position: Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, ele),
   point: {
     pixelSize:    6,
     color,
@@ -147,7 +159,7 @@ const altitudeEntity = (coord, color) => new Cesium.Entity({
     outlineWidth: 1,
   },
   label: {
-    text:            coord.ele.toFixed(0) + 'm',
+    text:            ele.toFixed(0) + 'm',
     font:            '11px sans-serif',
     fillColor:       Cesium.Color.WHITE,
     outlineColor:    Cesium.Color.BLACK,
@@ -161,14 +173,14 @@ const altitudeEntity = (coord, color) => new Cesium.Entity({
 
 
 const buildAltitudeMarks = (flight, scale) => {
-  if (!flight.track.elevationData) return []
-  const eles  = flight.track.coords.map(c => c.ele)
-  const picks = salient2(eles, [100, 50, 10])
+  const track = flight.track
+  if (!track.elevationData) return []
+  const picks = salient2(track.ele, [100, 50, 10])
   const out   = []
   for (const [i] of picks) {
-    const c     = flight.track.coords[i]
-    const color = scale ? rgbaToCesium(scale.color(c.ele)) : Cesium.Color.WHITE
-    out.push(altitudeEntity(c, color))
+    const ele   = track.ele[i]
+    const color = scale ? rgbaToCesium(scale.color(ele)) : Cesium.Color.WHITE
+    out.push(altitudeEntity(track.lonDeg(i), track.latDeg(i), ele, color))
   }
   return out
 }
@@ -204,19 +216,22 @@ const timeEntity = (coord, dt) => new Cesium.Entity({
 
 
 const buildTimeMarks = flight => {
-  const coords = flight.track.coords
-  if (coords.length < 2) return []
+  const track = flight.track
+  const n     = track.lat.length
+  if (n < 2) return []
   const out  = []
   const step = 300
 
-  out.push(timeEntity(coords[0], coords[0].dt))
-  let dt = datetimeFloor(coords[0].dt, step)
-  while (dt <= coords[0].dt) dt = new Date(dt.getTime() + step * 1000)
-  while (dt < coords[coords.length - 1].dt) {
-    out.push(timeEntity(flight.track.coordAt(dt), dt))
+  const dtFirst = new Date(track.t[0] * 1000)
+  const dtLast  = new Date(track.t[n - 1] * 1000)
+  out.push(timeEntity(track.coord(0), dtFirst))
+  let dt = datetimeFloor(dtFirst, step)
+  while (dt <= dtFirst) dt = new Date(dt.getTime() + step * 1000)
+  while (dt < dtLast) {
+    out.push(timeEntity(track.coordAt(dt), dt))
     dt = new Date(dt.getTime() + step * 1000)
   }
-  out.push(timeEntity(coords[coords.length - 1], coords[coords.length - 1].dt))
+  out.push(timeEntity(track.coord(n - 1), dtLast))
   return out
 }
 
@@ -227,8 +242,8 @@ const buildAnalysis = (flight, slices, color, kind) => {
   const out = []
 
   for (const [a, b] of slices) {
-    const c0  = t.coords[a]
-    const c1  = t.coords[b]
+    const c0  = t.coord(a)
+    const c1  = t.coord(b)
     const mid = c0.halfwayTo(c1)
 
     out.push(new Cesium.Entity({
@@ -356,10 +371,10 @@ const buildTask = flight => {
 // flight has terrainHeights sampled, the wall's bottom follows the
 // terrain. Without it, Cesium clamps to the ellipsoid surface.
 const buildShadowWall = flight => {
-  const coords = flight.track.coords
-  if (coords.length < 2) return []
+  const track = flight.track
+  if (track.lat.length < 2) return []
   const wall = {
-    positions: cartesians(coords),
+    positions: cartesians(track),
     material:  SHADOW_FILL,
     outline:   false,
   }
@@ -457,6 +472,6 @@ export class FlightLayer {
 
   // BoundingSphere covering all coords. Used by camera.flyTo.
   boundingSphere() {
-    return Cesium.BoundingSphere.fromPoints(cartesians(this.flight.track.coords))
+    return Cesium.BoundingSphere.fromPoints(cartesians(this.flight.track))
   }
 }

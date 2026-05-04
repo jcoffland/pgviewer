@@ -97,6 +97,34 @@ export class Coord {
 }
 
 
+// Allocation-free pairwise helpers. Inputs are radians.
+export const greatCircleDistance = (lat1, lon1, lat2, lon2) => {
+  const d = Math.sin(lat1) * Math.sin(lat2) +
+            Math.cos(lat1) * Math.cos(lat2) * Math.cos(lon1 - lon2)
+  return d < 1 ? R * Math.acos(d) : 0
+}
+
+
+// Returns [lat, lon, ele] (radians) at fraction `delta` of the great circle
+// from (lat1, lon1, ele1) to (lat2, lon2, ele2).
+export const interpolateLL = (lat1, lon1, ele1, lat2, lon2, ele2, delta) => {
+  let d = Math.sin(lat1) * Math.sin(lat2) +
+          Math.cos(lat1) * Math.cos(lat2) * Math.cos(lon2 - lon1)
+  d = d < 1 ? delta * Math.acos(d) : 0
+  const y = Math.sin(lon2 - lon1) * Math.cos(lat2)
+  const x = Math.cos(lat1) * Math.sin(lat2) -
+            Math.sin(lat1) * Math.cos(lat2) * Math.cos(lon2 - lon1)
+  const theta = Math.atan2(y, x)
+  const lat = Math.asin(Math.sin(lat1) * Math.cos(d) +
+                        Math.cos(lat1) * Math.sin(d) * Math.cos(theta))
+  const lon = lon1 + Math.atan2(
+    Math.sin(theta) * Math.sin(d) * Math.cos(lat1),
+    Math.cos(d) - Math.sin(lat1) * Math.sin(lat))
+  const ele = (1 - delta) * ele1 + delta * ele2
+  return [lat, lon, ele]
+}
+
+
 // Decimate a circle of given radius around center into a polyline whose
 // perpendicular deviation from the true arc is at most `error` meters.
 export const circleCoords = (center, radius, ele = null, error = 0.1) => {

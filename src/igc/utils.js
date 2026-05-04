@@ -185,7 +185,7 @@ export const datetimeFloor = (dt, stepSeconds) => {
 // Min/max tracker.
 export class Bounds {
   constructor(value) {
-    if (Array.isArray(value)) {
+    if (Array.isArray(value) || ArrayBuffer.isView(value)) {
       this.min = value[0]
       this.max = value[0]
       for (let i = 1; i < value.length; i++) {

@@ -28,7 +28,7 @@ describe('parseIgc on synthetic minimal file', () => {
 
   it('parses B records', () => {
     const t = parseIgc(igc, 'synth.igc')
-    expect(t.coords.length).toBe(8)
+    expect(t.t.length).toBe(8)
   })
 
   it('extracts header fields', () => {
@@ -43,32 +43,34 @@ describe('parseIgc on synthetic minimal file', () => {
     // press[0] = 587, gps[0] = 558, diff = -29. Kalman-tracked offset
     // starts near the median diff (-30) and converges toward the local
     // observation. Result is close to 558 (gps) but anchored to pressure.
-    expect(Math.abs(t.coords[0].ele - 558) < 2).toBe(true)
+    expect(Math.abs(t.ele[0] - 558) < 2).toBe(true)
   })
 
   it('falls back to GPS when pressure is missing', () => {
     const noPress = [
+      'AXXXTEST',
       'HFDTE140709',
       'B1101355206343N00006198WA0000000558',
       'B1101455206400N00006300WA0000000570',
     ].join('\n')
     const t = parseIgc(noPress)
-    expect(t.coords[0].ele).toBe(558)
+    expect(t.ele[0]).toBe(558)
   })
 
   it('falls back to pressure when GPS is missing', () => {
     const noGps = [
+      'AXXXTEST',
       'HFDTE140709',
       'B1101355206343N00006198WA0058700000',
       'B1101455206400N00006300WA0060000000',
     ].join('\n')
     const t = parseIgc(noGps)
-    expect(t.coords[0].ele).toBe(587)
+    expect(t.ele[0]).toBe(587)
   })
 
   it('parses date from HFDTE', () => {
     const t = parseIgc(igc, 'synth.igc')
-    const first = t.coords[0].dt
+    const first = new Date(t.t[0] * 1000)
     expect(first.getUTCFullYear()).toBe(2009)
     expect(first.getUTCMonth()).toBe(6)  // July (0-indexed)
     expect(first.getUTCDate()).toBe(14)
@@ -78,9 +80,9 @@ describe('parseIgc on synthetic minimal file', () => {
     const t = parseIgc(igc, 'synth.igc')
     // 5206343N → 52° 06.343' N → 52 + 6.343/60 ≈ 52.10572°
     const close = (a, b, eps = 1e-5) => Math.abs(a - b) < eps
-    expect(close(t.coords[0].latDeg, 52.10572)).toBe(true)
+    expect(close(t.latDeg(0), 52.10572)).toBe(true)
     // 00006198W → 0° 06.198' W → -(0 + 6.198/60) ≈ -0.10330°
-    expect(close(t.coords[0].lonDeg, -0.10330)).toBe(true)
+    expect(close(t.lonDeg(0), -0.10330)).toBe(true)
   })
 })
 
@@ -90,12 +92,12 @@ describe('parseIgc on real fixture (sample.igc)', () => {
 
   it('parses without throwing', () => {
     const t = parseIgc(text, 'sample.igc')
-    expect(t.coords.length).toBeGreaterThan(0)
+    expect(t.t.length).toBeGreaterThan(0)
   })
 
   it('produces a valid track', () => {
     const t = parseIgc(text, 'sample.igc')
-    expect(t.coords[0].dt instanceof Date).toBe(true)
+    expect(new Date(t.t[0] * 1000) instanceof Date).toBe(true)
     expect(t.elevationData).toBe(true)
     expect(t.bounds.ele.max).toBeGreaterThan(0)
   })
@@ -112,32 +114,35 @@ describe('parseIgc on real fixture (sample.igc)', () => {
 
 describe('parseIgc edge cases', () => {
   it('throws on file with no B records', () => {
-    expect(() => parseIgc('HFDTE140709\n', 'empty.igc')).toThrow(/no B records/)
+    expect(() => parseIgc('AXXXTEST\nHFDTE140709\n', 'empty.igc'))
+      .toThrow(/no B records/)
   })
 
   it('skips bad records and keeps going', () => {
     const igc = [
+      'AXXXTEST',
       'HFDTE140709',
       'BBADRECORD',
       'B1101355206343N00006198WA0058700558',
       'B1101455206400N00006300WA0060000570',
     ].join('\n')
     const t = parseIgc(igc)
-    expect(t.coords.length).toBe(2)
+    expect(t.t.length).toBe(2)
   })
 
   it('rolls over date for descending timestamps', () => {
     // Two B records where second has earlier time-of-day → should roll over
     const igc = [
+      'AXXXTEST',
       'HFDTE140709',
       'B2300005206343N00006198WA0058700558',
       'B0030005206400N00006300WA0060000570',
       'B0030305206500N00006400WA0060000570',
     ].join('\n')
     const t = parseIgc(igc)
-    expect(t.coords.length).toBe(3)
-    const day0 = t.coords[0].dt.getUTCDate()
-    const day1 = t.coords[1].dt.getUTCDate()
+    expect(t.t.length).toBe(3)
+    const day0 = new Date(t.t[0] * 1000).getUTCDate()
+    const day1 = new Date(t.t[1] * 1000).getUTCDate()
     expect(day1).toBe(day0 + 1)
   })
 })

@@ -1,9 +1,9 @@
 <script>
+import {markRaw}      from 'vue'
 import GlobeViewer    from './components/GlobeViewer.vue'
 import AltitudeChart  from './components/AltitudeChart.vue'
 import TrackControls  from './components/TrackControls.vue'
-import {parseInWorker}     from './igc/parsePool.js'
-import {computeScore} from './igc/score.js'
+import {loadInWorker} from './igc/parsePool.js'
 import {COLORINGS}    from './igc/colorings.js'
 import {pack, unpack} from './share/bundle.js'
 import {uploadBlob, fetchById} from './share/backend.js'
@@ -96,23 +96,29 @@ export default {
   methods: {
     async addFiles(files) {
       this.parseErrors = []
-      const added = []
-      let baseId  = this.nextId()
       // Skip files whose name matches one we've already loaded (or is a
       // duplicate within this same batch).
       const known = new Set(this.flights.map(f => f.track.filename))
+      const incoming = []
       for (const file of files) {
         if (known.has(file.name)) continue
         known.add(file.name)
+        incoming.push(file)
+      }
+      if (!incoming.length) return
+
+      const baseId = this.nextId()
+      const baseIx = this.flights.length
+      const results = await Promise.all(incoming.map(async (file, k) => {
         try {
-          const text  = await file.text()
-          const index = this.flights.length + added.length
-          const id    = baseId + added.length
-          added.push(await this.makeFlight(file.name, text, id, index))
+          const text = await file.text()
+          return await this.makeFlight(file.name, text, baseId + k, baseIx + k)
         } catch (e) {
           this.parseErrors.push({name: file.name, msg: e.message})
+          return null
         }
-      }
+      }))
+      const added = results.filter(Boolean)
       if (added.length) {
         this.flights = [...this.flights, ...added]
         if (this.selectedFlightId == null) this.selectedFlightId = added[0].id
@@ -121,34 +127,17 @@ export default {
     },
 
     // Build a flight object from raw IGC text. `index` is the position
-    // in the resulting array, used for color cycling. Parsing and
-    // analysis run in a Web Worker so the main thread stays responsive
-    // when many files are loaded at once.
+    // in the resulting array, used for color cycling. Parsing, analysis,
+    // and scoring all run in a Web Worker; the flight is returned with
+    // every field already populated.
     async makeFlight(name, text, id, index) {
-      const {track, avgSpeeds} = await parseInWorker(name, text)
+      const {track, avgSpeeds, score} = await loadInWorker(name, text)
       const color = FLIGHT_COLORS[index % FLIGHT_COLORS.length]
-      const flight = {id, track, color, hidden: false, text, avgSpeeds,
-                      terrainHeights: null, score: null}
-      // Defer scoring well past initial render so it can't block share-load
-      // flow. Each flight runs serially via a promise chain so we don't pin
-      // the main thread with parallel solver runs.
-      this.scheduleScore(flight)
-      return flight
-    },
-
-    scheduleScore(flight) {
-      if (!this._scoreQueue) this._scoreQueue = Promise.resolve()
-      this._scoreQueue = this._scoreQueue.then(async () => {
-        try {
-          const score = await computeScore(flight.text)
-          if (!score) return
-          if (!this.flights.some(f => f.id == flight.id)) return
-          this.flights = this.flights.map(
-            f => f.id == flight.id ? {...f, score} : f)
-        } catch (e) {
-          console.warn('XC scoring failed for', flight.track.filename, e)
-        }
-      })
+      // markRaw: flight holds typed arrays and the raw IGC text. None of
+      // it should be deep-proxied by Vue; reactivity is handled at the
+      // flights array level via immutable replacement.
+      return markRaw({id, track, color, hidden: false, text, avgSpeeds,
+                      terrainHeights: null, score})
     },
 
     removeFlight(id) {
@@ -184,7 +173,7 @@ export default {
 
     toggleHidden(id) {
       this.flights = this.flights.map(
-        f => f.id == id ? {...f, hidden: !f.hidden} : f)
+        f => f.id == id ? markRaw({...f, hidden: !f.hidden}) : f)
     },
 
     nextId() {
@@ -210,7 +199,7 @@ export default {
 
     onTerrainReady({id, heights}) {
       this.flights = this.flights.map(
-        f => f.id == id ? {...f, terrainHeights: heights} : f)
+        f => f.id == id ? markRaw({...f, terrainHeights: heights}) : f)
     },
 
     pickLang(code) {
@@ -260,20 +249,24 @@ export default {
       try {
         const blob    = await fetchById(id)
         const flights = await unpack(blob)
-        const added   = []
-        let baseId    = this.nextId()
         const known   = new Set(this.flights.map(f => f.track.filename))
+        const incoming = []
         for (const f of flights) {
           if (known.has(f.name)) continue
           known.add(f.name)
+          incoming.push(f)
+        }
+        const baseId = this.nextId()
+        const baseIx = this.flights.length
+        const results = await Promise.all(incoming.map(async (f, k) => {
           try {
-            const index = this.flights.length + added.length
-            const newId = baseId + added.length
-            added.push(await this.makeFlight(f.name, f.text, newId, index))
+            return await this.makeFlight(f.name, f.text, baseId + k, baseIx + k)
           } catch (e) {
             this.parseErrors.push({name: f.name, msg: e.message})
+            return null
           }
-        }
+        }))
+        const added = results.filter(Boolean)
         if (added.length) {
           this.flights = [...this.flights, ...added]
           if (this.selectedFlightId == null) this.selectedFlightId = added[0].id

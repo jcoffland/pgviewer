@@ -179,18 +179,7 @@ export default {
         const wantKey = this.coloringFor(f)
         let layer = this.layers.get(f.id)
         if (!layer) {
-          const c0 = f.track.coords[0]
-          console.log('[sync] new layer', f.track.filename,
-            'len:', f.track.coords.length,
-            'c0 lat:', c0.lat, 'lon:', c0.lon,
-            'c0.lonDeg:', c0.lonDeg, 'c0.latDeg:', c0.latDeg,
-            'isCoord:', c0.constructor && c0.constructor.name)
-          try {
-            layer = new FlightLayer(f, scales, wantKey)
-          } catch (e) {
-            console.error('[sync] FlightLayer ctor threw', f.track.filename, e)
-            throw e
-          }
+          layer = new FlightLayer(f, scales, wantKey)
           this.layers.set(f.id, layer)
           layer.attach(this.viewer)
           added.push(layer)
@@ -232,23 +221,16 @@ export default {
     // to fill all coord indices. Emits terrain-ready when done so the
     // viewer chart can pick up the new heights.
     async sampleTerrainForFlight(flight) {
-      const coords = flight.track.coords
-      if (coords.length < 2) return
-      const c0 = coords[0]
-      console.log('[sampleTerrain]', flight.track.filename,
-        'len:', coords.length,
-        'c0:', c0,
-        'ctor:', c0.constructor && c0.constructor.name,
-        'lat:', c0.lat, 'lon:', c0.lon, 'ele:', c0.ele,
-        'lonDeg:', c0.lonDeg, 'latDeg:', c0.latDeg,
-        'proto:', Object.getPrototypeOf(c0))
-      const N = Math.min(500, coords.length)
+      const track = flight.track
+      const n = track.lat.length
+      if (n < 2) return
+      const N = Math.min(500, n)
       const sampleIdx = []
       const carto     = []
       for (let k = 0; k < N; k++) {
-        const i = Math.round(k * (coords.length - 1) / (N - 1))
+        const i = Math.round(k * (n - 1) / (N - 1))
         sampleIdx.push(i)
-        carto.push(Cesium.Cartographic.fromDegrees(coords[i].lonDeg, coords[i].latDeg))
+        carto.push(Cesium.Cartographic.fromDegrees(track.lonDeg(i), track.latDeg(i)))
       }
       let provider
       try {
@@ -259,7 +241,7 @@ export default {
         return
       }
       // Linear interpolation between sampled points to fill every index.
-      const heights = new Array(coords.length)
+      const heights = new Float32Array(n)
       for (let k = 0; k < N - 1; k++) {
         const i0 = sampleIdx[k]
         const i1 = sampleIdx[k + 1]
@@ -270,7 +252,7 @@ export default {
           heights[i] = h0 + (h1 - h0) * t
         }
       }
-      heights[coords.length - 1] = carto[N - 1].height
+      heights[n - 1] = carto[N - 1].height
       this.$emit('terrain-ready', {id: flight.id, heights})
     },
 
@@ -318,12 +300,16 @@ export default {
     flyToRectangle(layers) {
       let minLon =  180, maxLon = -180
       let minLat =   90, maxLat =  -90
+      const k = 180 / Math.PI
       for (const layer of layers) {
-        for (const c of layer.flight.track.coords) {
-          if (c.lonDeg < minLon) minLon = c.lonDeg
-          if (maxLon < c.lonDeg) maxLon = c.lonDeg
-          if (c.latDeg < minLat) minLat = c.latDeg
-          if (maxLat < c.latDeg) maxLat = c.latDeg
+        const track = layer.flight.track
+        const lat = track.lat, lon = track.lon
+        for (let i = 0; i < lat.length; i++) {
+          const ld = lon[i] * k, td = lat[i] * k
+          if (ld < minLon) minLon = ld
+          if (maxLon < ld) maxLon = ld
+          if (td < minLat) minLat = td
+          if (maxLat < td) maxLat = td
         }
       }
       const padLon = (maxLon - minLon) * 0.1 || 0.01

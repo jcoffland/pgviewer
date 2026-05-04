@@ -3,7 +3,7 @@
 import {
   runs, runsWhere, condense, findFirstGe, incrDouglasPeucker, Bounds,
 } from './utils.js'
-import {Coord} from './coord.js'
+import {Coord, greatCircleDistance, interpolateLL} from './coord.js'
 
 
 export const UNKNOWN = 0
@@ -105,14 +105,30 @@ class Kalman1D {
 // Time-indexed flight log. Construct via `new Track(coords, opts)` where
 // coords is a list of Coord with .dt set. The constructor filters obvious
 // GPS errors and runs analysis.
+//
+// Bulk fix data is stored in parallel typed arrays (lat/lon: Float64Array
+// of radians; ele: Float32Array of meters; t: Float64Array of unix
+// seconds). Callers needing a Coord-like object can ask for one via
+// track.coord(i); methods that just need scalars should read from the
+// typed arrays directly.
 export class Track {
   constructor(coords, opts = {}) {
-    this.coords = Track._filter(coords)
-    this.t = this.coords.map(c => (c.dt.getTime() / 1000) | 0)
+    coords = Track._filter(coords)
+    const n = coords.length
+    this.lat = new Float64Array(n)
+    this.lon = new Float64Array(n)
+    this.ele = new Float32Array(n)
+    this.t   = new Float64Array(n)
+    for (let i = 0; i < n; i++) {
+      this.lat[i] = coords[i].lat
+      this.lon[i] = coords[i].lon
+      this.ele[i] = coords[i].ele
+      this.t[i]   = (coords[i].dt.getTime() / 1000) | 0
+    }
     // Day offset: start of the UTC day at the first fix. Used by chart /
     // hover code to align flights from different days on a shared time-of-
     // day axis without altering absolute timestamps.
-    this.dayOffset   = this.t.length ? this.t[0] - (this.t[0] % 86400) : 0
+    this.dayOffset   = n ? this.t[0] - (this.t[0] % 86400) : 0
     this.filename    = opts.filename    || null
     this.pilotName   = opts.pilotName   || null
     this.gliderType  = opts.gliderType  || null
@@ -122,6 +138,23 @@ export class Track {
     this.declaration = opts.declaration || null
     this._analyse(20)
   }
+
+
+  // Number of fixes.
+  get length() {return this.lat.length}
+
+
+  // Materialise a Coord at index i. Allocates; avoid in tight loops where
+  // direct typed-array reads suffice.
+  coord(i) {
+    return new Coord(this.lat[i], this.lon[i], this.ele[i],
+                     new Date(this.t[i] * 1000))
+  }
+
+
+  // Convenience scalar accessors.
+  latDeg(i) {return this.lat[i] * 180 / Math.PI}
+  lonDeg(i) {return this.lon[i] * 180 / Math.PI}
 
 
   // Reject points that disagree with a constant-velocity Kalman prediction
@@ -179,120 +212,153 @@ export class Track {
   // Coord at an arbitrary Date, by linear interpolation between samples.
   coordAt(dt) {
     const t = (dt.getTime() / 1000) | 0
-    if (t < this.t[0]) return this.coords[0]
-    if (this.t[this.t.length - 1] <= t)
-      return this.coords[this.coords.length - 1]
-    const i = findFirstGe(this.t, t)
-    if (this.t[i] == t) return this.coords[i]
-    const delta = (t - this.t[i - 1]) / (this.t[i] - this.t[i - 1])
-    return this.coords[i - 1].interpolate(this.coords[i], delta)
+    const ts = this.t, n = ts.length
+    if (t < ts[0]) return this.coord(0)
+    if (ts[n - 1] <= t) return this.coord(n - 1)
+    const i = findFirstGe(ts, t)
+    if (ts[i] == t) return this.coord(i)
+    const delta = (t - ts[i - 1]) / (ts[i] - ts[i - 1])
+    const [lat, lon, ele] = interpolateLL(
+      this.lat[i - 1], this.lon[i - 1], this.ele[i - 1],
+      this.lat[i],     this.lon[i],     this.ele[i], delta)
+    return new Coord(lat, lon, ele, dt)
   }
 
 
   // Compute speed/climb/tec/progress series (sliding window of `dt` seconds)
   // and segment the flight into thermals, glides, and dives.
   _analyse(dt) {
-    const n = this.coords.length
-    const period = (this.coords[n - 1].dt - this.coords[0].dt) / 1000 / n
+    const n = this.lat.length
+    if (n < 2) {
+      this.bounds = {ele: new Bounds(0), time: new Bounds(0), t: new Bounds(0),
+                     speed: new Bounds(0), climb: new Bounds(0), tec: new Bounds(0)}
+      this.elevationData = false
+      this.s = new Float32Array(0)
+      this.totalDzPositive = 0
+      this.maxDzPositive   = 0
+      this.speed    = new Float32Array(0)
+      this.climb    = new Float32Array(0)
+      this.tec      = new Float32Array(0)
+      this.progress = new Float32Array(0)
+      this.thermals = []
+      this.glides   = []
+      this.dives    = []
+      return
+    }
+    const lat = this.lat, lon = this.lon, ele = this.ele, ts = this.t
+    const period = (ts[n - 1] - ts[0]) / n
     if (dt < 2 * period) dt = 2 * period
 
     this.bounds = {
-      ele:   new Bounds(this.coords.map(c => c.ele)),
-      time:  new Bounds([this.coords[0].dt, this.coords[n - 1].dt]),
-      t:     new Bounds([this.t[0], this.t[n - 1]]),
+      ele:  new Bounds(0),
+      time: new Bounds([new Date(ts[0] * 1000), new Date(ts[n - 1] * 1000)]),
+      t:    new Bounds([ts[0], ts[n - 1]]),
     }
-    this.elevationData =
-      this.bounds.ele.min != 0 || this.bounds.ele.max != 0
+    let eMin = ele[0], eMax = ele[0]
+    for (let i = 1; i < n; i++) {
+      if (ele[i] < eMin) eMin = ele[i]
+      else if (eMax < ele[i]) eMax = ele[i]
+    }
+    this.bounds.ele.min = eMin
+    this.bounds.ele.max = eMax
+    this.elevationData = eMin != 0 || eMax != 0
 
-    // Cumulative distance and per-segment mean elevation.
-    this.s = [0]
+    // Cumulative distance.
+    this.s = new Float32Array(n)
+    this.s[0] = 0
     for (let i = 1; i < n; i++)
-      this.s.push(this.s[i - 1] + this.coords[i - 1].distanceTo(this.coords[i]))
-    this.ele = []
-    for (let i = 1; i < n; i++)
-      this.ele.push((this.coords[i - 1].ele + this.coords[i].ele) / 2)
+      this.s[i] = this.s[i - 1] +
+        greatCircleDistance(lat[i - 1], lon[i - 1], lat[i], lon[i])
 
     // Aggregate climb stats.
     this.totalDzPositive = 0
     this.maxDzPositive   = 0
-    let minEle = this.coords[0].ele
+    let minEle = ele[0]
     for (let i = 1; i < n; i++) {
-      const dz = this.coords[i].ele - this.coords[i - 1].ele
+      const dz = ele[i] - ele[i - 1]
       if (0 < dz) this.totalDzPositive += dz
-      if (this.coords[i].ele < minEle) minEle = this.coords[i].ele
-      else if (this.maxDzPositive < this.coords[i].ele - minEle)
-        this.maxDzPositive = this.coords[i].ele - minEle
+      if (ele[i] < minEle) minEle = ele[i]
+      else if (this.maxDzPositive < ele[i] - minEle)
+        this.maxDzPositive = ele[i] - minEle
     }
 
     // Sliding-window speed, climb, total energy compensated climb, progress.
-    this.speed    = []
-    this.climb    = []
-    this.tec      = []
-    this.progress = []
+    this.speed    = new Float32Array(n - 1)
+    this.climb    = new Float32Array(n - 1)
+    this.tec      = new Float32Array(n - 1)
+    this.progress = new Float32Array(n - 1)
     let i0 = 0
     let i1 = 0
     for (let i = 1; i < n; i++) {
-      const t0 = (this.t[i - 1] + this.t[i]) / 2 - dt / 2
-      while (this.t[i0] <= t0) i0++
+      const t0 = (ts[i - 1] + ts[i]) / 2 - dt / 2
+      while (ts[i0] <= t0) i0++
 
-      let coord0, s0
+      let lat0, lon0, ele0, s0
       if (i0 == 0) {
-        coord0 = this.coords[0]
-        s0     = this.s[0]
+        lat0 = lat[0]; lon0 = lon[0]; ele0 = ele[0]
+        s0   = this.s[0]
       } else {
-        const d = (t0 - this.t[i0 - 1]) / (this.t[i0] - this.t[i0 - 1])
-        coord0  = this.coords[i0 - 1].interpolate(this.coords[i0], d)
-        s0      = (1 - d) * this.s[i0 - 1] + d * this.s[i0]
+        const d = (t0 - ts[i0 - 1]) / (ts[i0] - ts[i0 - 1])
+        ;[lat0, lon0, ele0] = interpolateLL(
+          lat[i0 - 1], lon[i0 - 1], ele[i0 - 1],
+          lat[i0],     lon[i0],     ele[i0], d)
+        s0 = (1 - d) * this.s[i0 - 1] + d * this.s[i0]
       }
 
       const t1 = t0 + dt
-      while (i1 < n && this.t[i1] < t1) i1++
+      while (i1 < n && ts[i1] < t1) i1++
 
-      let coord1, s1
+      let lat1, lon1, ele1, s1
       if (i1 == n) {
-        coord1 = this.coords[n - 1]
-        s1     = this.s[n - 1]
+        lat1 = lat[n - 1]; lon1 = lon[n - 1]; ele1 = ele[n - 1]
+        s1   = this.s[n - 1]
       } else {
-        const d = (t1 - this.t[i1 - 1]) / (this.t[i1] - this.t[i1 - 1])
-        coord1  = this.coords[i1 - 1].interpolate(this.coords[i1], d)
-        s1      = (1 - d) * this.s[i1 - 1] + d * this.s[i1]
+        const d = (t1 - ts[i1 - 1]) / (ts[i1] - ts[i1 - 1])
+        ;[lat1, lon1, ele1] = interpolateLL(
+          lat[i1 - 1], lon[i1 - 1], ele[i1 - 1],
+          lat[i1],     lon[i1],     ele[i1], d)
+        s1 = (1 - d) * this.s[i1 - 1] + d * this.s[i1]
       }
 
       const ds  = s1 - s0
       const ds2 = s1 * s1 - s0 * s0
-      const dz  = coord1.ele - coord0.ele
-      const dp  = coord0.distanceTo(coord1)
+      const dz  = ele1 - ele0
+      const dp  = greatCircleDistance(lat0, lon0, lat1, lon1)
 
       let progress
       if (ds == 0)         progress = 0
       else if (ds < dp)    progress = 1
       else                 progress = dp / ds
 
-      this.speed.push(3.6 * ds / dt)
-      this.climb.push(dz / dt)
-      this.tec.push(dz / dt + ds2 / (2 * 9.80665))
-      this.progress.push(progress)
+      this.speed[i - 1]    = 3.6 * ds / dt
+      this.climb[i - 1]    = dz / dt
+      this.tec[i - 1]      = dz / dt + ds2 / (2 * 9.80665)
+      this.progress[i - 1] = progress
     }
     this.bounds.speed = new Bounds(this.speed)
     this.bounds.climb = new Bounds(this.climb)
     this.bounds.tec   = new Bounds(this.tec)
 
     // Per-segment state classification.
-    const state = new Array(n - 1).fill(UNKNOWN)
+    const state = new Uint8Array(n - 1)  // default 0 == UNKNOWN
 
-    const glide = this.progress.map(p => 0.9 <= p)
+    const glide = new Uint8Array(n - 1)
+    for (let i = 0; i < n - 1; i++) glide[i] = 0.9 <= this.progress[i] ? 1 : 0
     for (const [a, b] of condense(runsWhere(glide), this.t, 60))
       for (let i = a; i < b; i++) state[i] = GLIDE
 
-    const dive = this.progress.map((p, i) => p < 0.9 && this.climb[i] < 1)
+    const dive = new Uint8Array(n - 1)
+    for (let i = 0; i < n - 1; i++)
+      dive[i] = this.progress[i] < 0.9 && this.climb[i] < 1 ? 1 : 0
     for (const [a, b] of condense(runsWhere(dive), this.t, 30))
-      if (this.coords[b].ele - this.coords[a].ele < -100)
+      if (ele[b] - ele[a] < -100)
         for (let i = a; i < b; i++) state[i] = DIVE
 
-    const thermal = this.progress.map((p, i) =>
-      (p < 0.9 && 0 < this.climb[i]) ||
-      (this.speed[i] < 10 && 0 < this.climb[i]) ||
-      (1 < this.climb[i]))
+    const thermal = new Uint8Array(n - 1)
+    for (let i = 0; i < n - 1; i++)
+      thermal[i] = ((this.progress[i] < 0.9 && 0 < this.climb[i]) ||
+                    (this.speed[i] < 10 && 0 < this.climb[i]) ||
+                    (1 < this.climb[i])) ? 1 : 0
     for (const [a, b] of condense(runsWhere(thermal), this.t, 60))
       for (let i = a; i < b; i++) state[i] = THERMAL
 
@@ -300,8 +366,8 @@ export class Track {
     this.glides   = []
     this.dives    = []
     for (const [a, b] of runs(state)) {
-      const duration = this.t[b] - this.t[a]
-      const dz = this.coords[b].ele - this.coords[a].ele
+      const duration = ts[b] - ts[a]
+      const dz = ele[b] - ele[a]
       const kind = state[a]
       if      (kind == THERMAL && 60  <= duration && 50 < dz) this.thermals.push([a, b])
       else if (kind == DIVE    && 30  <= duration && dz / duration < -2) this.dives.push([a, b])
@@ -312,10 +378,11 @@ export class Track {
 
   // Serialize this Track to a structured-cloneable plain object. Used to
   // shuttle a fully-analyzed track from a worker back to the main thread.
+  // Typed arrays survive structured clone, so we just hand them through.
   toPlain() {
     return {
-      coords: this.coords.map(c => ({lat: c.lat, lon: c.lon, ele: c.ele, dt: c.dt})),
-      t: this.t, dayOffset: this.dayOffset,
+      lat: this.lat, lon: this.lon, ele: this.ele, t: this.t,
+      dayOffset: this.dayOffset,
       filename: this.filename, pilotName: this.pilotName,
       gliderType: this.gliderType, gliderId: this.gliderId,
       device: this.device, remark: this.remark, declaration: this.declaration,
@@ -328,7 +395,7 @@ export class Track {
         tec:   this.bounds.tec.tuple(),
       },
       elevationData: this.elevationData,
-      s: this.s, ele: this.ele,
+      s: this.s,
       totalDzPositive: this.totalDzPositive,
       maxDzPositive:   this.maxDzPositive,
       speed: this.speed, climb: this.climb, tec: this.tec, progress: this.progress,
@@ -340,8 +407,10 @@ export class Track {
   // Inverse of toPlain. Restores a Track without re-running parse/analyse.
   static fromPlain(p) {
     const track = Object.create(Track.prototype)
-    track.coords = p.coords.map(c => new Coord(c.lat, c.lon, c.ele, c.dt))
-    track.t              = p.t
+    track.lat = p.lat
+    track.lon = p.lon
+    track.ele = p.ele
+    track.t   = p.t
     track.dayOffset      = p.dayOffset
     track.filename       = p.filename
     track.pilotName      = p.pilotName
@@ -351,7 +420,6 @@ export class Track {
     track.remark         = p.remark
     track.elevationData  = p.elevationData
     track.s              = p.s
-    track.ele            = p.ele
     track.totalDzPositive = p.totalDzPositive
     track.maxDzPositive   = p.maxDzPositive
     track.speed    = p.speed
@@ -392,6 +460,6 @@ export class Track {
 // of perpendicular deviation.
 export const simplifiedAltitudeProfile = (track, epsilon = 1, maxPoints = Infinity) => {
   const indexes = incrDouglasPeucker(
-    track.t, track.coords.map(c => c.ele), epsilon, maxPoints)
-  return indexes.map(i => [track.t[i], track.coords[i].ele])
+    track.t, Array.from(track.ele), epsilon, maxPoints)
+  return indexes.map(i => [track.t[i], track.ele[i]])
 }

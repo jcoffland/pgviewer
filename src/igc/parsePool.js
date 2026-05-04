@@ -1,42 +1,76 @@
-// Tiny dispatcher around a single Web Worker that runs IGC parse +
-// analysis. Multiple flights can be in flight; each call is matched to
-// its response by `id`. Falls back gracefully on browsers without
-// worker support.
+// Worker pool driving parseWorker.js. One job per IGC file: parse,
+// analyze, and score; returns everything together. Spreads jobs across
+// up to MAX_WORKERS workers; queues further jobs when all are busy.
 
 import {Track} from './track.js'
 import ParseWorker from './parseWorker.js?worker'
 
-let worker  = null
-let nextId  = 0
-const inflight = new Map()  // id -> {resolve, reject}
+const MAX_WORKERS = Math.min(navigator.hardwareConcurrency || 2, 4)
+
+const workers = []          // {worker, idle}
+const queue   = []          // pending {payload, resolve, reject}
+let nextId    = 0
+const inflight = new Map()  // id -> {resolve, reject, worker}
 
 
-const ensureWorker = () => {
-  if (worker) return worker
-  worker = new ParseWorker()
-  worker.onmessage = e => {
-    const {id, ok, plainTrack, avgSpeeds, error} = e.data
-    const pending = inflight.get(id)
-    if (!pending) return
-    inflight.delete(id)
-    if (ok) pending.resolve({track: Track.fromPlain(plainTrack), avgSpeeds})
-    else    pending.reject(new Error(error))
-  }
-  worker.onerror = err => {
-    // Reject all in-flight requests; this typically means the worker
-    // bundle itself failed to load.
-    for (const p of inflight.values()) p.reject(err)
-    inflight.clear()
-    worker = null
-  }
-  return worker
+const onMessage = e => {
+  const {id, ok, plainTrack, avgSpeeds, score, error} = e.data
+  const pending = inflight.get(id)
+  if (!pending) return
+  inflight.delete(id)
+  pending.worker.idle = true
+  if (ok) pending.resolve({track: Track.fromPlain(plainTrack), avgSpeeds, score})
+  else    pending.reject(new Error(error))
+  drain()
 }
 
 
-// Parse the IGC text in a worker. Resolves to {track, avgSpeeds}.
-export const parseInWorker = (name, text) => new Promise((resolve, reject) => {
-  const w  = ensureWorker()
-  const id = nextId++
-  inflight.set(id, {resolve, reject})
-  w.postMessage({id, name, text})
+const onError = err => {
+  // Reject all in-flight; reset the pool. Workers will be respawned on
+  // next demand.
+  for (const p of inflight.values()) p.reject(err)
+  inflight.clear()
+  for (const w of workers) w.worker.terminate()
+  workers.length = 0
+}
+
+
+const spawn = () => {
+  const worker = new ParseWorker()
+  worker.onmessage = onMessage
+  worker.onerror   = onError
+  const entry = {worker, idle: true}
+  workers.push(entry)
+  return entry
+}
+
+
+// Pick an idle worker or spawn one up to MAX_WORKERS. Returns null if
+// every worker slot is busy.
+const pickWorker = () => {
+  for (const w of workers) if (w.idle) return w
+  if (workers.length < MAX_WORKERS) return spawn()
+  return null
+}
+
+
+// Send as many queued jobs as there are idle workers.
+const drain = () => {
+  while (queue.length) {
+    const w = pickWorker()
+    if (!w) return
+    const job = queue.shift()
+    w.idle = false
+    const id = nextId++
+    inflight.set(id, {resolve: job.resolve, reject: job.reject, worker: w})
+    w.worker.postMessage({id, ...job.payload})
+  }
+}
+
+
+// Parse + analyze + score one IGC file in a worker. Resolves to
+// {track, avgSpeeds, score}.
+export const loadInWorker = (name, text) => new Promise((resolve, reject) => {
+  queue.push({payload: {name, text}, resolve, reject})
+  drain()
 })

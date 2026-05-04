@@ -1,6 +1,6 @@
 // Trailing-window time-weighted average ground speed at each tracklog
-// index. Returns an array of length track.coords.length where entries
-// for the first `window` seconds are null (insufficient history).
+// index. Returns a Float32Array of length n where entries for the first
+// `window` seconds are NaN (insufficient history).
 //
 // Each entry uses the segments [j, i) where j is the smallest segment
 // index such that the segment's start time is >= t[i] - window. Speed
@@ -10,7 +10,7 @@
 export const trailingAvgSpeeds = (track, window) => {
   const t = track.t
   const n = t.length
-  const out = new Array(n).fill(null)
+  const out = new Float32Array(n).fill(NaN)
   if (n < 2) return out
 
   // Precompute cumulative sum of (speed_i * dt_i) and cumulative dt over

@@ -50,17 +50,17 @@ export default {
       // this flight's absolute time before looking up the index.
       const target = this.hoverTime + f.track.dayOffset
       const i = this.nearestIndex(t, target)
-      const c = f.track.coords[i]
+      const ele  = f.track.ele[i]
       const terr = f.terrainHeights ? f.terrainHeights[i] : null
       const climb = f.track.climb[Math.min(i, f.track.climb.length - 1)]
-      const sp    = f.avgSpeeds ? f.avgSpeeds[i] : null
+      const sp    = f.avgSpeeds ? f.avgSpeeds[i] : NaN
       return {
         time:   this.timeStr(t[i]) + ' UTC',
-        msl:    `${Math.round(c.ele)} m`,
-        agl:    terr == null ? '—' : `${Math.round(c.ele - terr)} m`,
+        msl:    `${Math.round(ele)} m`,
+        agl:    terr == null ? '—' : `${Math.round(ele - terr)} m`,
         ground: terr == null ? '—' : `${Math.round(terr)} m`,
         climb:  climb == null ? '—' : `${climb.toFixed(1)} m/s`,
-        speed:  sp    == null ? '—' : `${sp.toFixed(1)} km/h`,
+        speed:  Number.isFinite(sp) ? `${sp.toFixed(1)} km/h` : '—',
       }
     },
   },
@@ -194,7 +194,7 @@ export default {
         const ys     = new Array(xs.length).fill(null)
         const tMap   = new Map()
         for (let i = 0; i < f.track.t.length; i++)
-          tMap.set(f.track.t[i] - off, f.track.coords[i].ele)
+          tMap.set(f.track.t[i] - off, f.track.ele[i])
         for (let i = 0; i < xs.length; i++) {
           const v = tMap.get(xs[i])
           if (v != null) ys[i] = v

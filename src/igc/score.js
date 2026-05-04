@@ -1,15 +1,14 @@
 // XContest-style XC scoring for one IGC flight.
 //
-// Wraps igc-xc-score's solver (vendored under ./xc/). Re-parses the IGC
-// text via igc-parser (the solver expects that shape). The solver is a
+// Wraps igc-xc-score's solver (vendored under ./xc/). The solver expects
+// igc-parser's output shape; pass that in directly. The solver is a
 // generator yielding successively better candidate solutions; we drive
 // the iterator manually so we capture the final value even when the
 // solver completes without yielding (in which case it `return`s the
 // optimum, which for-of would skip).
 //
-// Returns null when scoring isn't possible (e.g. parse failure, too few
-// fixes, no closed solution).
-import IGCParser  from 'igc-parser'
+// Returns null when scoring isn't possible (e.g. too few fixes, no
+// closed solution).
 import {solver, scoringRules} from './xc/index.js'
 
 
@@ -31,8 +30,7 @@ const runSolver = async parsed => {
 }
 
 
-export const computeScore = async igcText => {
-  const parsed = IGCParser.parse(igcText, {lenient: true})
+export const computeScore = async parsed => {
   const result = await runSolver(parsed)
   if (!result || !result.scoreInfo) return null
   const rule = result.opt.scoring

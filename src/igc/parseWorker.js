@@ -1,17 +1,25 @@
-// Web Worker entry: parse + analyze an IGC file off the main thread.
-// Receives {id, name, text}; replies with {id, ok, plainTrack, avgSpeeds}
-// or {id, ok: false, error}. The `id` is echoed so the caller can match
-// requests to responses.
+// Web Worker entry: parse + analyze + score in one go. Receives
+// {id, name, text} and replies with {id, ok, plainTrack, avgSpeeds, score}
+// or {id, ok: false, error}.
 
-import {parseIgc} from './parser.js'
+import IGCParser           from 'igc-parser'
+import {trackFromParsed}   from './parser.js'
 import {trailingAvgSpeeds} from './avgSpeed.js'
+import {computeScore}      from './score.js'
 
-self.onmessage = e => {
+
+self.onmessage = async e => {
   const {id, name, text} = e.data
   try {
-    const track     = parseIgc(text, name)
+    const parsed    = IGCParser.parse(text, {lenient: true})
+    const track     = trackFromParsed(parsed, name)
     const avgSpeeds = trailingAvgSpeeds(track, 300)
-    self.postMessage({id, ok: true, plainTrack: track.toPlain(), avgSpeeds})
+    const score     = await computeScore(parsed)
+    self.postMessage({
+      id, ok: true,
+      plainTrack: track.toPlain(),
+      avgSpeeds, score,
+    })
   } catch (err) {
     self.postMessage({id, ok: false, error: err.message || String(err)})
   }

@@ -30,7 +30,7 @@ describe('Track filter', () => {
     const c = Coord.deg(45, 10.0002,   1000, new Date(t0.getTime() + 500))
     const d = Coord.deg(45, 10.0002,   1000, new Date(t0.getTime() + 2000))
     const track = new Track([a, b, c, d])
-    expect(track.coords.length).toBe(3)
+    expect(track.t.length).toBe(3)
   })
 
   it('drops points exceeding ground speed limit', () => {
@@ -43,7 +43,7 @@ describe('Track filter', () => {
       Coord.deg(45, 10.0002,   1000, new Date(t0.getTime() + 3000)),
     ]
     const track = new Track(coords)
-    expect(track.coords.length).toBe(3)
+    expect(track.t.length).toBe(3)
   })
 
   it('drops a gross spike in altitude after warmup', () => {
@@ -63,7 +63,7 @@ describe('Track filter', () => {
       45, lonAt(7 * 31), 1000, new Date(t0.getTime() + 31000)))
     const track = new Track(coords)
     // 30 steady + 1 recovery; spike rejected.
-    expect(track.coords.length).toBe(31)
+    expect(track.t.length).toBe(31)
   })
 
   it('drops a gross spike in horizontal position after warmup', () => {
@@ -79,7 +79,7 @@ describe('Track filter', () => {
     coords.push(Coord.deg(
       45, lonAt(7 * 31), 1000, new Date(t0.getTime() + 31000)))
     const track = new Track(coords)
-    expect(track.coords.length).toBe(31)
+    expect(track.t.length).toBe(31)
   })
 
   it('recovers after a long gap with no accepted measurements', () => {
@@ -95,7 +95,7 @@ describe('Track filter', () => {
     coords.push(Coord.deg(
       45, lonAt(7 * 30 + 400), 1050, new Date(t0.getTime() + 90000)))
     const track = new Track(coords)
-    expect(track.coords.length).toBe(31)  // resumed point accepted
+    expect(track.t.length).toBe(31)  // resumed point accepted
   })
 })
 
@@ -131,7 +131,7 @@ describe('Track analysis basics', () => {
 
   it('speed series is non-empty and length n-1', () => {
     const track = new Track(synth({n: 30}))
-    expect(track.speed.length).toBe(track.coords.length - 1)
+    expect(track.speed.length).toBe(track.t.length - 1)
   })
 })
 
@@ -172,28 +172,37 @@ describe('Track segmentation', () => {
 describe('Track.coordAt', () => {
   it('clamps before track', () => {
     const track = new Track(synth({n: 20}))
-    const before = new Date(track.coords[0].dt.getTime() - 100000)
-    expect(track.coordAt(before)).toBe(track.coords[0])
+    const before = new Date(track.t[0] * 1000 - 100000)
+    const c = track.coordAt(before)
+    expect(c.lat).toBe(track.lat[0])
+    expect(c.lon).toBe(track.lon[0])
+    expect(c.ele).toBe(track.ele[0])
   })
 
   it('clamps after track', () => {
     const track = new Track(synth({n: 20}))
-    const after = new Date(track.coords[track.coords.length - 1].dt.getTime() + 100000)
-    expect(track.coordAt(after)).toBe(track.coords[track.coords.length - 1])
+    const last = track.t.length - 1
+    const after = new Date(track.t[last] * 1000 + 100000)
+    const c = track.coordAt(after)
+    expect(c.lat).toBe(track.lat[last])
+    expect(c.lon).toBe(track.lon[last])
+    expect(c.ele).toBe(track.ele[last])
   })
 
   it('returns exact sample at sample time', () => {
     const track = new Track(synth({n: 20}))
-    const c = track.coordAt(track.coords[5].dt)
-    expect(c).toBe(track.coords[5])
+    const c = track.coordAt(new Date(track.t[5] * 1000))
+    expect(c.lat).toBe(track.lat[5])
+    expect(c.lon).toBe(track.lon[5])
+    expect(c.ele).toBe(track.ele[5])
   })
 
   it('interpolates between samples', () => {
     const track = new Track(synth({n: 20, dtSec: 10, lonStep: 0.001}))
-    const mid = new Date(track.coords[5].dt.getTime() + 5000)
+    const mid = new Date(track.t[5] * 1000 + 5000)
     const c = track.coordAt(mid)
-    // halfway between coords[5] and coords[6] in lon
-    const expectedLon = (track.coords[5].lonDeg + track.coords[6].lonDeg) / 2
+    // halfway between samples 5 and 6 in lon
+    const expectedLon = (track.lonDeg(5) + track.lonDeg(6)) / 2
     expect(Math.abs(c.lonDeg - expectedLon) < 1e-6).toBe(true)
   })
 })
