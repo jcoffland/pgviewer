@@ -37,8 +37,17 @@ export const uploadBlob = async blob => {
 
   const put = await fetch(url, {method: 'PUT', body: blob})
   if (!put.ok) {
-    const text = await put.text().catch(() => '')
-    throw new Error('upload failed: HTTP ' + put.status + ' ' + text)
+    let msg = 'HTTP ' + put.status
+    try {
+      const body = await put.json()
+      if (body && body.code == 'too_large') {
+        const mb = bytes => (bytes / 1024 / 1024).toFixed(1)
+        msg = t('shared bundle too large')
+          + ' (' + mb(body.size) + ' MiB; '
+          + mb(body.limit) + ' MiB)'
+      } else if (body && body.error) msg = body.error
+    } catch {}
+    throw new Error(msg)
   }
   return id
 }

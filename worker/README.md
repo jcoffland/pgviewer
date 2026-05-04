@@ -50,9 +50,13 @@ lifecycle expiration.
 
 - `HEAD /<hash>.bin` — 200 if object exists, 404 otherwise.
 - `PUT /<hash>.bin` — store body. Returns `{ok: true, existed: true|false}`.
-  Body capped at 5 MiB.
+  Body capped at 8 MiB. `Content-Length` is required and checked before
+  the body is read; oversized requests are rejected with 413 and a JSON
+  error containing `{code: 'too_large', size, limit}`.
 - `GET /<hash>.bin` — return the stored bytes.
+- `DELETE /<hash>.bin?token=<ADMIN_TOKEN>` — remove an object (admin only).
 - `GET /list?token=<ADMIN_TOKEN>` — admin HTML listing all objects, newest
-  first, each linking to the app at `APP_URL/#v1=<hash>`. Token in URL
-  leaks via history, logs, and referrers; intended for low-stakes admin
-  use only.
+  first, each linking to the app at `APP_URL/#v1=<hash>`. Each row has a
+  delete button that calls the DELETE endpoint with the same token. Token
+  in URL leaks via history, logs, and referrers; intended for low-stakes
+  admin use only.

@@ -4,6 +4,7 @@ import GlobeViewer    from './components/GlobeViewer.vue'
 import AltitudeChart  from './components/AltitudeChart.vue'
 import TrackControls  from './components/TrackControls.vue'
 import {loadInWorker} from './igc/parsePool.js'
+import {Track}        from './igc/track.js'
 import {COLORINGS}    from './igc/colorings.js'
 import {pack, unpack} from './share/bundle.js'
 import {uploadBlob, fetchById} from './share/backend.js'
@@ -14,9 +15,6 @@ import {Maximize, Minimize, Crosshair, Settings, Info}
 
 // Hash prefix for the share URL. Bumping this lets us evolve the format.
 const SHARE_HASH_PREFIX = '#v1='
-
-// Hard cap on share bundle size, matching the worker's MAX_BODY_BYTES.
-const MAX_SHARE_BYTES = 5 * 1024 * 1024
 
 
 // Per-flight color cycle.
@@ -138,11 +136,16 @@ export default {
     // every field already populated.
     async makeFlight(name, text, id, index) {
       const {track, avgSpeeds, score} = await loadInWorker(name, text)
+      return this.assembleFlight(track, avgSpeeds, score, id, index)
+    },
+
+    // Build a flight object from already-analyzed parts (e.g. delivered
+    // by a v1 share bundle that ships the analysis directly).
+    assembleFlight(track, avgSpeeds, score, id, index) {
       const color = FLIGHT_COLORS[index % FLIGHT_COLORS.length]
-      // markRaw: flight holds typed arrays and the raw IGC text. None of
-      // it should be deep-proxied by Vue; reactivity is handled at the
-      // flights array level via immutable replacement.
-      return markRaw({id, track, color, hidden: false, text, avgSpeeds,
+      // markRaw: typed arrays should not be deep-proxied by Vue;
+      // reactivity is at the flights-array level via immutable replacement.
+      return markRaw({id, track, color, hidden: false, avgSpeeds,
                       terrainHeights: null, score})
     },
 
@@ -217,16 +220,9 @@ export default {
       if (!this.flights.length) return
       this.shareDialog = {state: 'uploading'}
       try {
-        const blob = await pack(this.flights.map(f => ({
-          name: f.track.filename,
-          text: f.text,
-        })))
-        if (MAX_SHARE_BYTES < blob.size) throw new Error(
-          this.$t('shared bundle too large') + ' ('
-          + (blob.size / 1024 / 1024).toFixed(1) + ' MiB; '
-          + (MAX_SHARE_BYTES / 1024 / 1024) + ' MiB)')
-        const id  = await uploadBlob(blob)
-        const url = location.origin + location.pathname + location.search + SHARE_HASH_PREFIX + id
+        const blob = await pack(this.flights)
+        const id   = await uploadBlob(blob)
+        const url  = location.origin + location.pathname + location.search + SHARE_HASH_PREFIX + id
         history.replaceState(null, '', url)
         this.shareDialog = {state: 'ok', url}
       } catch (e) {
@@ -266,6 +262,13 @@ export default {
         const baseIx = this.flights.length
         const results = await Promise.all(incoming.map(async (f, k) => {
           try {
+            // v1 bundle: analysis already shipped, no worker round-trip.
+            if (f.plainTrack) {
+              const track = Track.fromPlain(f.plainTrack)
+              return this.assembleFlight(
+                track, f.avgSpeeds, f.score, baseId + k, baseIx + k)
+            }
+            // Legacy bundle: raw IGC text → run the worker pipeline.
             return await this.makeFlight(f.name, f.text, baseId + k, baseIx + k)
           } catch (e) {
             this.parseErrors.push({name: f.name, msg: e.message})
