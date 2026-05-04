@@ -291,7 +291,22 @@ const buildShadowWall = flight => {
     material:  SHADOW_FILL,
     outline:   false,
   }
-  if (flight.terrainHeights) wall.minimumHeights = flight.terrainHeights
+  if (flight.terrainHeights) {
+    // Patch NaN entries (terrain provider gaps) with the fix's own
+    // elevation so the wall geometry stays well-defined; the wall
+    // collapses to zero height locally rather than glitching.
+    const src = flight.terrainHeights
+    const ele = track.ele
+    let hasNaN = false
+    for (let i = 0; i < src.length; i++)
+      if (!Number.isFinite(src[i])) {hasNaN = true; break}
+    if (hasNaN) {
+      const safe = new Float32Array(src.length)
+      for (let i = 0; i < src.length; i++)
+        safe[i] = Number.isFinite(src[i]) ? src[i] : ele[i]
+      wall.minimumHeights = safe
+    } else wall.minimumHeights = src
+  }
   return [new Cesium.Entity({wall})]
 }
 

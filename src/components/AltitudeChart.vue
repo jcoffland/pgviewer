@@ -51,14 +51,15 @@ export default {
       const target = this.hoverTime + f.track.dayOffset
       const i = this.nearestIndex(t, target)
       const ele  = f.track.ele[i]
-      const terr = f.terrainHeights ? f.terrainHeights[i] : null
+      const terr = f.terrainHeights ? f.terrainHeights[i] : NaN
       const climb = f.track.climb[Math.min(i, f.track.climb.length - 1)]
       const sp    = f.avgSpeeds ? f.avgSpeeds[i] : NaN
+      const okT   = Number.isFinite(terr)
       return {
         time:   this.timeStr(t[i]) + ' UTC',
         msl:    `${Math.round(ele)} m`,
-        agl:    terr == null ? '—' : `${Math.round(ele - terr)} m`,
-        ground: terr == null ? '—' : `${Math.round(terr)} m`,
+        agl:    okT ? `${Math.round(ele - terr)} m` : '—',
+        ground: okT ? `${Math.round(terr)} m`       : '—',
         climb:  climb == null ? '—' : `${climb.toFixed(1)} m/s`,
         speed:  Number.isFinite(sp) ? `${sp.toFixed(1)} km/h` : '—',
       }

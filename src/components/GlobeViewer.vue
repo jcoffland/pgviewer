@@ -42,7 +42,9 @@ export default {
       viewer:        null,
       layers:        new Map(),  // flight id → FlightLayer
       hoverEntities: [],
-      terrainSeen:   new Set(),  // flight ids we've already sampled
+      // In-flight sampleTerrainForFlight calls keyed by flight id, used
+      // to dedupe rapid re-selection of the same flight.
+      terrainPending: new Map(),
     }
   },
 
@@ -202,11 +204,11 @@ export default {
       }
       if (added.length) this.flyToLayers(added)
 
-      for (const f of this.flights)
-        if (!this.terrainSeen.has(f.id)) {
-          this.terrainSeen.add(f.id)
-          this.sampleTerrainForFlight(f)
-        }
+      // Sample terrain only for the currently-selected flight, on demand.
+      // Cached on the flight object after success; future re-selections
+      // are no-ops. Avoids the resource-exhaustion burst we'd otherwise
+      // hit when many flights load at once.
+      this.ensureSelectedTerrain()
 
       this._prevIdsSig    = idsSig
       this._prevHiddenSig = hiddenSig
@@ -214,9 +216,29 @@ export default {
       this._prevColoring  = this.primaryColoring
     },
 
+
+    ensureSelectedTerrain() {
+      if (this.selectedId == null) return
+      const f = this.flights.find(x => x.id == this.selectedId)
+      if (!f) return
+      if (f.terrainHeights) return                 // already cached
+      if (this.terrainPending.has(f.id)) return    // already in flight
+      const p = this.sampleTerrainForFlight(f).finally(() => {
+        this.terrainPending.delete(f.id)
+      })
+      this.terrainPending.set(f.id, p)
+    },
+
     // Sample terrain at ~500 evenly-spaced indices and linearly interpolate
     // to fill all coord indices. Emits terrain-ready when done so the
     // viewer chart can pick up the new heights.
+    //
+    // Defensive: Cesium's sampleTerrainMostDetailed sometimes resolves
+    // with carto[k].height === undefined for individual positions, even
+    // when the call as a whole succeeds. Symptom: ground line missing
+    // from the altitude chart for some flights. We detect missing
+    // samples, retry once, and tolerate stragglers via NaN-aware
+    // interpolation (uPlot's spanGaps draws cleanly across NaN).
     async sampleTerrainForFlight(flight) {
       const track = flight.track
       const n = track.lat.length
@@ -229,27 +251,76 @@ export default {
         sampleIdx.push(i)
         carto.push(Cesium.Cartographic.fromDegrees(track.lonDeg(i), track.latDeg(i)))
       }
+
       let provider
       try {
         provider = await this.terrainReady
         await Cesium.sampleTerrainMostDetailed(provider, carto)
       } catch (e) {
-        console.warn('terrain sampling failed:', e)
+        console.warn('terrain sampling failed for', flight.track.filename, e)
         return
       }
-      // Linear interpolation between sampled points to fill every index.
+
+      // Count missing samples on the first pass. If any, retry only the
+      // failed positions once; many transient misses clear up on retry.
+      const missingFirst = []
+      for (let k = 0; k < N; k++)
+        if (!Number.isFinite(carto[k].height)) missingFirst.push(k)
+      if (missingFirst.length) {
+        console.warn('terrain: ' + missingFirst.length + '/' + N
+          + ' samples missing on first pass for', flight.track.filename,
+          '(retrying)')
+        const retryCarto = missingFirst.map(k => Cesium.Cartographic.fromDegrees(
+          track.lonDeg(sampleIdx[k]), track.latDeg(sampleIdx[k])))
+        try {
+          await Cesium.sampleTerrainMostDetailed(provider, retryCarto)
+          for (let j = 0; j < missingFirst.length; j++)
+            carto[missingFirst[j]].height = retryCarto[j].height
+        } catch (e) {
+          console.warn('terrain retry failed:', e)
+        }
+        let stillMissing = 0
+        for (let k = 0; k < N; k++)
+          if (!Number.isFinite(carto[k].height)) stillMissing++
+        if (stillMissing) console.warn('terrain: ' + stillMissing + '/' + N
+          + ' still missing after retry for', flight.track.filename)
+      }
+
+      // NaN-aware linear fill. Initialise to NaN so any uncovered slot
+      // (or interval bracketed by missing samples) stays a gap rather
+      // than reading 0m as if it were sea level.
       const heights = new Float32Array(n)
+      heights.fill(NaN)
       for (let k = 0; k < N - 1; k++) {
         const i0 = sampleIdx[k]
         const i1 = sampleIdx[k + 1]
         const h0 = carto[k].height
         const h1 = carto[k + 1].height
-        for (let i = i0; i < i1; i++) {
-          const t = (i - i0) / (i1 - i0 || 1)
-          heights[i] = h0 + (h1 - h0) * t
-        }
+        const ok0 = Number.isFinite(h0)
+        const ok1 = Number.isFinite(h1)
+        if (ok0 && ok1)
+          for (let i = i0; i < i1; i++) {
+            const t = (i - i0) / (i1 - i0 || 1)
+            heights[i] = h0 + (h1 - h0) * t
+          }
+        else if (ok0) for (let i = i0; i < i1; i++) heights[i] = h0
+        else if (ok1) for (let i = i0; i < i1; i++) heights[i] = h1
+        // both bad → leave as NaN
       }
-      heights[n - 1] = carto[N - 1].height
+      const hLast = carto[N - 1].height
+      if (Number.isFinite(hLast)) heights[n - 1] = hLast
+
+      // If absolutely nothing came back, don't emit — leave terrainHeights
+      // unset so the next selection of this flight retries from scratch.
+      let anyGood = false
+      for (let k = 0; k < N; k++)
+        if (Number.isFinite(carto[k].height)) {anyGood = true; break}
+      if (!anyGood) {
+        console.warn('terrain: no usable samples for', flight.track.filename,
+          '(will retry on next select)')
+        return
+      }
+
       this.$emit('terrain-ready', {id: flight.id, heights})
     },
 
