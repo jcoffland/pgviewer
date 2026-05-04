@@ -17,6 +17,7 @@ const TOGGLE_MAP = {
   showThermals:      'thermals',
   showGlides:        'glides',
   showDives:         'dives',
+  showRoute:         'route',
 }
 
 
@@ -32,6 +33,7 @@ export default {
     showThermals:      Boolean,
     showGlides:        Boolean,
     showDives:         Boolean,
+    showRoute:         Boolean,
     hoverTime:         {type: Number, default: null},
     showEmpty:         {type: Boolean, default: true},
     mode2D:            Boolean,
@@ -114,6 +116,7 @@ export default {
     showThermals:      'syncVisibility',
     showGlides:        'syncVisibility',
     showDives:         'syncVisibility',
+    showRoute:         'syncVisibility',
     hoverTime:         'syncHover',
     mode2D:            'applySceneMode',
   },

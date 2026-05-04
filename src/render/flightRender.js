@@ -12,11 +12,13 @@ import {
   defaultGradient, bilinearGradient,
   salient2, datetimeFloor, circleCoords,
 } from '../igc/index.js'
+import {TURNPOINT_ICON, START_ICON, END_ICON} from '../igc/routeIcons.js'
 
 
 const TRACK_WIDTH       = 2
 const ANALYSIS_WIDTH    = 3
 const TASK_WIDTH        = 1
+const ROUTE_WIDTH       = 3
 const N_BUCKETS         = 32
 
 const SHADOW_FILL       = Cesium.Color.fromCssColorString('#000000').withAlpha(0.3)
@@ -382,6 +384,84 @@ const buildShadowWall = flight => {
 }
 
 
+// ---------- route layer -----------------------------------------------
+
+// Build the XC-scoring route: white legs (with black outline for
+// contrast), turnpoint icons at each leg endpoint, plus start/end
+// markers at the flight's actual takeoff and landing positions. Returns
+// an empty array when no route data is present (e.g. legacy share with
+// no `score.route`, or scoring failed).
+const buildRoute = flight => {
+  const route = flight.score && flight.score.route
+  if (!route || !route.legs || !route.legs.length) return []
+  const out = []
+
+  const lineMaterial = new Cesium.PolylineOutlineMaterialProperty({
+    color:        Cesium.Color.WHITE,
+    outlineColor: Cesium.Color.BLACK,
+    outlineWidth: 1,
+  })
+
+  for (const leg of route.legs) {
+    out.push(new Cesium.Entity({
+      polyline: {
+        positions: Cesium.Cartesian3.fromDegreesArrayHeights([
+          leg.a.lon, leg.a.lat, leg.a.ele,
+          leg.b.lon, leg.b.lat, leg.b.ele,
+        ]),
+        width:    ROUTE_WIDTH,
+        material: lineMaterial,
+      },
+    }))
+  }
+
+  // Turnpoint markers (anchored at center on the fix's altitude).
+  const tps = route.tps || []
+  for (const tp of tps) {
+    out.push(new Cesium.Entity({
+      position: Cesium.Cartesian3.fromDegrees(tp.lon, tp.lat, tp.ele),
+      billboard: {
+        image:           TURNPOINT_ICON,
+        verticalOrigin:  Cesium.VerticalOrigin.CENTER,
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    }))
+  }
+
+  // Start (takeoff) and end (landing) markers — at the FIRST and LAST
+  // track fixes, not the route's entry/exit points (which sit on the
+  // first/last leg endpoint).
+  const t = flight.track
+  const n = t.lat.length
+  if (2 <= n) {
+    const deg = i => [t.lon[i] * 180 / Math.PI, t.lat[i] * 180 / Math.PI, t.ele[i]]
+    const [lo0, la0, el0] = deg(0)
+    const [loN, laN, elN] = deg(n - 1)
+    out.push(new Cesium.Entity({
+      position: Cesium.Cartesian3.fromDegrees(lo0, la0, el0),
+      billboard: {
+        image: START_ICON,
+        verticalOrigin:  Cesium.VerticalOrigin.CENTER,
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    }))
+    out.push(new Cesium.Entity({
+      position: Cesium.Cartesian3.fromDegrees(loN, laN, elN),
+      billboard: {
+        image: END_ICON,
+        verticalOrigin:  Cesium.VerticalOrigin.CENTER,
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    }))
+  }
+
+  return out
+}
+
+
 // ---------- FlightLayer ------------------------------------------------
 
 // Holds all scene objects for one flight. The viewer calls attach() once,
@@ -397,6 +477,7 @@ const ENTITY_BUILDERS = {
   glides:        (f, scales) => buildAnalysis(f, f.track.glides,   GLIDE_COLOR,   'glide'),
   dives:         (f, scales) => buildAnalysis(f, f.track.dives,    DIVE_COLOR,    'dive'),
   task:          (f, scales) => buildTask(f),
+  route:         (f, scales) => buildRoute(f),
 }
 
 
@@ -414,7 +495,7 @@ export class FlightLayer {
     // null entries are built on first visibility request.
     this.entityGroups = {
       shadowWall: null, altitudeMarks: null, timeMarks: null,
-      thermals: null, glides: null, dives: null, task: null,
+      thermals: null, glides: null, dives: null, task: null, route: null,
     }
   }
 

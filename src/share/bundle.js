@@ -154,7 +154,11 @@ const unpackV1 = bytes => {
 
   const payloadStart = align8(headerStart + headerLen)
 
-  const view = (triple) => {
+  // view(triple, defaultType) materialises a typed array from the
+  // payload. If `triple` is missing (e.g. a future field that this older
+  // bundle didn't carry), returns an empty typed array of `defaultType`.
+  const view = (triple, defaultType) => {
+    if (!triple) return new (TA_CTOR[defaultType])(0)
     const [off, len, type] = triple
     const Ctor = TA_CTOR[type]
     if (!Ctor) throw new Error('unknown typed-array type: ' + type)
@@ -179,9 +183,9 @@ const unpackV1 = bytes => {
       elevationData:   th.elevationData,
       totalDzPositive: th.totalDzPositive,
       maxDzPositive:   th.maxDzPositive,
-      thermals:        th.thermals,
-      glides:          th.glides,
-      dives:           th.dives,
+      thermals:        th.thermals || [],
+      glides:          th.glides   || [],
+      dives:           th.dives    || [],
       bounds: {
         ele:   th.bounds.ele,
         t:     th.bounds.t,
@@ -192,12 +196,12 @@ const unpackV1 = bytes => {
         time:  [new Date(th.bounds.t[0] * 1000), new Date(th.bounds.t[1] * 1000)],
       },
     }
-    for (const k of TRACK_F64) plainTrack[k] = view(th[k])
-    for (const k of TRACK_F32) plainTrack[k] = view(th[k])
+    for (const k of TRACK_F64) plainTrack[k] = view(th[k], TYPE_F64)
+    for (const k of TRACK_F32) plainTrack[k] = view(th[k], TYPE_F32)
     return {
       name:      fh.name,
       plainTrack,
-      avgSpeeds: view(fh.avgSpeeds),
+      avgSpeeds: view(fh.avgSpeeds, TYPE_F32),
       score:     fh.score || null,
     }
   })

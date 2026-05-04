@@ -40,6 +40,7 @@ export default {
       showThermals:     false,
       showGlides:       false,
       showDives:        false,
+      showRoute:        false,
       hoverTime:        null,    // unix seconds; chart→viewer cursor sync
       parseErrors:      [],
       collapsedSide:    false,
@@ -320,6 +321,7 @@ export default {
         :show-thermals='showThermals',
         :show-glides='showGlides',
         :show-dives='showDives',
+        :show-route='showRoute',
         :hover-time='hoverTime',
         :show-empty='!loadingShare',
         :mode2-d='mode2D',
@@ -412,6 +414,9 @@ export default {
           label.option
             input(type='checkbox', v-model='showWaypoints')
             | {{ $t('Waypoints') }}
+          label.option
+            input(type='checkbox', v-model='showRoute')
+            | {{ $t('Route') }}
 
       section
         h3 {{ $t('Analysis') }}
