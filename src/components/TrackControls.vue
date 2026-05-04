@@ -57,6 +57,24 @@ export default {
     pointsStr(f) {return f.score ? f.score.score.toFixed(2) : '—'},
     bonusStr(f) {return f.score ? f.score.bonus.toFixed(1) + '\u00d7' : '—'},
 
+    // Flag emoji from a 2-letter ISO country code, via regional indicator
+    // codepoints. Rendering depends on platform fonts; falls back to the
+    // letters themselves where flags aren't available.
+    flagEmoji(iso) {
+      if (!iso || iso.length != 2) return ''
+      const A = 0x1F1E6  // 'A' regional indicator
+      return String.fromCodePoint(
+        A + iso.charCodeAt(0) - 65,
+        A + iso.charCodeAt(1) - 65)
+    },
+
+    siteText(f)  {return f.takeoff ? f.takeoff.name : ''},
+    siteFlag(f)  {return f.takeoff ? this.flagEmoji(f.takeoff.iso) : ''},
+    siteTitle(f) {
+      if (!f.takeoff) return ''
+      return f.takeoff.name + ', ' + f.takeoff.country
+    },
+
     routeTitle(f) {
       const parts = [`${this.distanceKm(f)} km`]
       if (f.score) parts.push(f.score.name)
@@ -202,6 +220,11 @@ export default {
           .detail-row
             span.k {{ $t('Glider') }}
             span.v(:title='selected.track.gliderType || ""') {{ selected.track.gliderType || '<unknown>' }}
+          .detail-row(v-if='selected.takeoff')
+            span.k {{ $t('Site') }}
+            span.v(:title='siteTitle(selected)')
+              span.flag {{ siteFlag(selected) }}
+              | {{ siteText(selected) }}
           .detail-row
             span.k {{ $t('File') }}
             span.v(:title='selected.track.filename || ""') {{ selected.track.filename || '<unknown>' }}
@@ -434,6 +457,9 @@ export default {
         height calc(1.5em - 2px)
         width  calc(1.5em - 2px)
         flex-shrink 0
+
+      .flag
+        margin-right 5px
 
   .track-list
     display flex

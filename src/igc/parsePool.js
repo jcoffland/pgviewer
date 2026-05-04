@@ -14,12 +14,14 @@ const inflight = new Map()  // id -> {resolve, reject, worker}
 
 
 const onMessage = e => {
-  const {id, ok, plainTrack, avgSpeeds, score, error} = e.data
+  const {id, ok, plainTrack, avgSpeeds, score, takeoff, error} = e.data
   const pending = inflight.get(id)
   if (!pending) return
   inflight.delete(id)
   pending.worker.idle = true
-  if (ok) pending.resolve({track: Track.fromPlain(plainTrack), avgSpeeds, score})
+  if (ok) pending.resolve({
+    track: Track.fromPlain(plainTrack), avgSpeeds, score, takeoff,
+  })
   else    pending.reject(new Error(error))
   drain()
 }
@@ -69,7 +71,7 @@ const drain = () => {
 
 
 // Parse + analyze + score one IGC file in a worker. Resolves to
-// {track, avgSpeeds, score}.
+// {track, avgSpeeds, score, takeoff}.
 export const loadInWorker = (name, text) => new Promise((resolve, reject) => {
   queue.push({payload: {name, text}, resolve, reject})
   drain()

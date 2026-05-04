@@ -59,7 +59,8 @@ export const pack = async flights => {
           tec:   t.bounds.tec.tuple(),
         },
       },
-      score: f.score || null,
+      score:   f.score   || null,
+      takeoff: f.takeoff || null,
     }
     for (const k of TRACK_F64) {
       arrays.push({kind: TYPE_F64, src: t[k]})
@@ -202,7 +203,8 @@ const unpackV1 = bytes => {
       name:      fh.name,
       plainTrack,
       avgSpeeds: view(fh.avgSpeeds, TYPE_F32),
-      score:     fh.score || null,
+      score:     fh.score   || null,
+      takeoff:   fh.takeoff || null,
     }
   })
 }

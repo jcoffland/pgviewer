@@ -13,6 +13,7 @@ export default {
   'File':                                 'Datei',
   'Pilot':                                'Pilot',
   'Glider':                               'Schirm',
+  'Site':                                 'Startplatz',
   'Distance':                             'Entfernung',
   'Points':                               'Punkte',
   'Score':                                'Wertung',

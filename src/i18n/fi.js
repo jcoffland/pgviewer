@@ -14,6 +14,7 @@ export default {
   'File':                                 'Tiedosto',
   'Pilot':                                'Pilotti',
   'Glider':                               'Liidin',
+  'Site':                                 'Lähtöpaikka',
   'Distance':                             'Reitti',
   'Points':                               'Pisteet',
   'Score':                                'Pisteet',

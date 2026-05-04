@@ -1,11 +1,12 @@
 // Web Worker entry: parse + analyze + score in one go. Receives
-// {id, name, text} and replies with {id, ok, plainTrack, avgSpeeds, score}
-// or {id, ok: false, error}.
+// {id, name, text} and replies with {id, ok, plainTrack, avgSpeeds,
+// score, takeoff} or {id, ok: false, error}.
 
-import IGCParser           from 'igc-parser'
-import {trackFromParsed}   from './parser.js'
-import {trailingAvgSpeeds} from './avgSpeed.js'
-import {computeScore}      from './score.js'
+import IGCParser            from 'igc-parser'
+import {trackFromParsed}    from './parser.js'
+import {trailingAvgSpeeds}  from './avgSpeed.js'
+import {computeScore}       from './score.js'
+import {findNearestTakeoff} from './sites/index.js'
 
 
 self.onmessage = async e => {
@@ -15,10 +16,13 @@ self.onmessage = async e => {
     const track     = trackFromParsed(parsed, name)
     const avgSpeeds = trailingAvgSpeeds(track, 300)
     const score     = await computeScore(parsed)
+    const takeoff   = track.lat.length
+      ? findNearestTakeoff(track.lat[0], track.lon[0])
+      : null
     self.postMessage({
       id, ok: true,
       plainTrack: track.toPlain(),
-      avgSpeeds, score,
+      avgSpeeds, score, takeoff,
     })
   } catch (err) {
     self.postMessage({id, ok: false, error: err.message || String(err)})

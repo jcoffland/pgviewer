@@ -13,6 +13,7 @@ export default {
   'File':                                 'File',
   'Pilot':                                'Pilota',
   'Glider':                               'Vela',
+  'Site':                                 'Decollo',
   'Distance':                             'Distanza',
   'Points':                               'Punti',
   'Score':                                'Punteggio',

@@ -134,18 +134,18 @@ export default {
     // and scoring all run in a Web Worker; the flight is returned with
     // every field already populated.
     async makeFlight(name, text, id, index) {
-      const {track, avgSpeeds, score} = await loadInWorker(name, text)
-      return this.assembleFlight(track, avgSpeeds, score, id, index)
+      const {track, avgSpeeds, score, takeoff} = await loadInWorker(name, text)
+      return this.assembleFlight(track, avgSpeeds, score, takeoff, id, index)
     },
 
     // Build a flight object from already-analyzed parts (e.g. delivered
     // by a v1 share bundle that ships the analysis directly).
-    assembleFlight(track, avgSpeeds, score, id, index) {
+    assembleFlight(track, avgSpeeds, score, takeoff, id, index) {
       const color = FLIGHT_COLORS[index % FLIGHT_COLORS.length]
       // markRaw: typed arrays should not be deep-proxied by Vue;
       // reactivity is at the flights-array level via immutable replacement.
       return markRaw({id, track, color, hidden: false, avgSpeeds,
-                      terrainHeights: null, score})
+                      terrainHeights: null, score, takeoff})
     },
 
     removeFlight(id) {
@@ -265,7 +265,8 @@ export default {
             if (f.plainTrack) {
               const track = Track.fromPlain(f.plainTrack)
               return this.assembleFlight(
-                track, f.avgSpeeds, f.score, baseId + k, baseIx + k)
+                track, f.avgSpeeds, f.score, f.takeoff || null,
+                baseId + k, baseIx + k)
             }
             // Legacy bundle: raw IGC text → run the worker pipeline.
             return await this.makeFlight(f.name, f.text, baseId + k, baseIx + k)
