@@ -32,17 +32,15 @@ const hexToCesium  = hex            => Cesium.Color.fromCssColorString(hex)
 
 
 // Build a flat [lon, lat, ele, ...] degrees array from a track over the
-// given list of fix indices. Defaults to the track's decimated render
-// index list. Output goes through Cesium.fromDegreesArrayHeights.
-const cartesians = (track, idxs = track.renderIdx) => {
-  const n = idxs.length
-  const out = new Array(n * 3)
+// half-open index range [a, b). Defaults to the whole track. Output goes
+// through Cesium.fromDegreesArrayHeights.
+const cartesians = (track, a = 0, b = track.lat.length) => {
+  const out = new Array((b - a) * 3)
   let k = 0
-  for (let i = 0; i < n; i++) {
-    const j = idxs[i]
-    out[k++] = track.lon[j] * 180 / Math.PI
-    out[k++] = track.lat[j] * 180 / Math.PI
-    out[k++] = track.ele[j]
+  for (let i = a; i < b; i++) {
+    out[k++] = track.lon[i] * 180 / Math.PI
+    out[k++] = track.lat[i] * 180 / Math.PI
+    out[k++] = track.ele[i]
   }
   return Cesium.Cartesian3.fromDegreesArrayHeights(out)
 }
@@ -103,19 +101,17 @@ const segmentValue = (track, key, i) => {
 
 // ---------- track polyline collection ---------------------------------
 
-// One polyline per maximal run of consecutive (decimated) segments sharing
-// a color bucket. Returns a PolylineCollection ready to add to
-// scene.primitives.
+// One polyline per maximal run of consecutive segments sharing a color
+// bucket. Returns a PolylineCollection ready to add to scene.primitives.
 const buildTrackCollection = (flight, key, scale) => {
   const coll  = new Cesium.PolylineCollection()
   const track = flight.track
-  const idxs  = track.renderIdx
-  const m     = idxs.length
-  if (m < 2) return coll
+  const n     = track.lat.length
+  if (n < 2) return coll
 
   if (key == 'solid_color' || !scale) {
     coll.add({
-      positions: cartesians(track, idxs),
+      positions: cartesians(track),
       width:     TRACK_WIDTH,
       material:  Cesium.Material.fromType('Color',
         {color: hexToCesium(flight.color)}),
@@ -123,14 +119,11 @@ const buildTrackCollection = (flight, key, scale) => {
     return coll
   }
 
-  // Bucket each render segment by the segmentValue at its midpoint
-  // (collapsed segments shared similar geometry, so the midpoint is
-  // representative for color purposes).
-  const buckets = new Array(m - 1)
-  for (let i = 0; i < buckets.length; i++) {
-    const mid = (idxs[i] + idxs[i + 1]) >> 1
-    buckets[i] = scale.discretize(segmentValue(track, key, mid), N_BUCKETS)
-  }
+  // Discretize each segment to a color bucket, then group consecutive runs
+  // sharing the same bucket into a single polyline.
+  const buckets = new Array(n - 1)
+  for (let i = 0; i < buckets.length; i++)
+    buckets[i] = scale.discretize(segmentValue(track, key, i), N_BUCKETS)
 
   // Pre-compute the 32 colors so we don't recompute per run.
   const colors = []
@@ -140,9 +133,9 @@ const buildTrackCollection = (flight, key, scale) => {
   let runStart = 0
   for (let i = 1; i <= buckets.length; i++) {
     if (i == buckets.length || buckets[i] != buckets[runStart]) {
-      // Render segments [runStart, i) cover idxs entries [runStart, i].
+      // run [runStart, i) covers indices [runStart, i] inclusive
       coll.add({
-        positions: cartesians(track, idxs.subarray(runStart, i + 1)),
+        positions: cartesians(track, runStart, i + 1),
         width:     TRACK_WIDTH,
         material:  Cesium.Material.fromType('Color',
           {color: colors[buckets[runStart]]}),
@@ -378,19 +371,13 @@ const buildTask = flight => {
 // terrain. Without it, Cesium clamps to the ellipsoid surface.
 const buildShadowWall = flight => {
   const track = flight.track
-  const idxs  = track.renderIdx
-  if (idxs.length < 2) return []
+  if (track.lat.length < 2) return []
   const wall = {
-    positions: cartesians(track, idxs),
+    positions: cartesians(track),
     material:  SHADOW_FILL,
     outline:   false,
   }
-  if (flight.terrainHeights) {
-    const heights = new Float32Array(idxs.length)
-    for (let i = 0; i < idxs.length; i++)
-      heights[i] = flight.terrainHeights[idxs[i]]
-    wall.minimumHeights = heights
-  }
+  if (flight.terrainHeights) wall.minimumHeights = flight.terrainHeights
   return [new Cesium.Entity({wall})]
 }
 

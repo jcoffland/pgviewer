@@ -12,13 +12,6 @@ export const GLIDE   = 2
 export const DIVE    = 3
 
 
-// Perpendicular tolerance, in meters, for the Douglas-Peucker decimation
-// of the Cesium render polyline. Reduces GPU vertex count without
-// touching the full-resolution analysis arrays. Thermal turn radii are
-// 50-100m so anything up to ~30m preserves all thermaling visibly.
-export const RENDER_EPSILON_M = 4
-
-
 // Outlier filter parameters (constant-velocity Kalman per axis).
 //
 // PROCESS_VAR is the variance of unmodeled acceleration. A paraglider's
@@ -144,7 +137,6 @@ export class Track {
     this.remark      = opts.remark      || null
     this.declaration = opts.declaration || null
     this._analyse(20)
-    this.renderIdx = this._decimate(RENDER_EPSILON_M)
   }
 
 
@@ -384,60 +376,7 @@ export class Track {
   }
 
 
-  // 3D Douglas-Peucker over the track. Returns a Uint32Array of fix
-  // indices kept by the simplification, always including 0 and n-1.
-  // Coordinates projected to a local equirectangular meter frame so
-  // epsilon is in meters; vertical (ele) included so pure thermal
-  // climbs aren't collapsed.
-  _decimate(epsilon) {
-    const n = this.lat.length
-    if (n < 3) {
-      const out = new Uint32Array(n)
-      for (let i = 0; i < n; i++) out[i] = i
-      return out
-    }
-    const R = 6371008.7714
-    const lat0 = this.lat[0], lon0 = this.lon[0]
-    const cosLat0 = Math.cos(lat0)
-    const xs = new Float64Array(n)
-    const ys = new Float64Array(n)
-    const zs = new Float64Array(n)
-    for (let i = 0; i < n; i++) {
-      xs[i] = (this.lon[i] - lon0) * cosLat0 * R
-      ys[i] = (this.lat[i] - lat0) * R
-      zs[i] = this.ele[i]
-    }
-    const keep = new Uint8Array(n)
-    keep[0] = 1
-    keep[n - 1] = 1
-    const eps2 = epsilon * epsilon
-    const stack = [[0, n - 1]]
-    while (stack.length) {
-      const [a, b] = stack.pop()
-      if (b - a < 2) continue
-      const x1 = xs[a], y1 = ys[a], z1 = zs[a]
-      const dx = xs[b] - x1, dy = ys[b] - y1, dz = zs[b] - z1
-      const len2 = dx * dx + dy * dy + dz * dz || 1
-      let maxD = 0, maxI = -1
-      for (let i = a + 1; i < b; i++) {
-        const ex = xs[i] - x1, ey = ys[i] - y1, ez = zs[i] - z1
-        const t = (ex * dx + ey * dy + ez * dz) / len2
-        const px = ex - t * dx, py = ey - t * dy, pz = ez - t * dz
-        const d2 = px * px + py * py + pz * pz
-        if (maxD < d2) {maxD = d2; maxI = i}
-      }
-      if (eps2 < maxD) {
-        keep[maxI] = 1
-        stack.push([a, maxI], [maxI, b])
-      }
-    }
-    let count = 0
-    for (let i = 0; i < n; i++) if (keep[i]) count++
-    const out = new Uint32Array(count)
-    let k = 0
-    for (let i = 0; i < n; i++) if (keep[i]) out[k++] = i
-    return out
-  }
+
 
 
   // Serialize this Track to a structured-cloneable plain object. Used to
@@ -464,7 +403,6 @@ export class Track {
       maxDzPositive:   this.maxDzPositive,
       speed: this.speed, climb: this.climb, tec: this.tec, progress: this.progress,
       thermals: this.thermals, glides: this.glides, dives: this.dives,
-      renderIdx: this.renderIdx,
     }
   }
 
@@ -494,7 +432,6 @@ export class Track {
     track.thermals = p.thermals
     track.glides   = p.glides
     track.dives    = p.dives
-    track.renderIdx = p.renderIdx
     if (p.declaration) {
       track.declaration = {
         name: p.declaration.name,
