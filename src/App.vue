@@ -18,9 +18,13 @@ const SHARE_HASH_PREFIX = '#v1='
 
 
 // Per-flight color cycle.
+// Glasbey-derived palette of 28 maximum-contrast categorical colors;
+// black, white, and grays excluded.
 const FLIGHT_COLORS = [
-  '#ff0000', '#00ff00', '#0000ff',
-  '#ffff00', '#ff00ff', '#00ffff',
+  '#DA0007', '#8D39FF', '#018607', '#00AEC9', '#9AFD04', '#FF7FD2', '#6E004E',
+  '#FFA827', '#010099', '#887169', '#00493D', '#4F2500', '#00FED1', '#BEB8FF',
+  '#96B579', '#C300BB', '#1D67A4', '#230040', '#DFB3B4', '#FEF58E', '#4F425C',
+  '#A57D01', '#FC7464', '#3A836F', '#830005', '#A37CB5', '#2C4F00', '#A0E2FF',
 ]
 
 
