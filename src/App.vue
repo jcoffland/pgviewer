@@ -121,7 +121,8 @@ export default {
         const added = results.filter(Boolean)
         if (added.length) {
           this.flights = [...this.flights, ...added]
-          if (this.selectedFlightId == null) this.selectedFlightId = added[0].id
+          // Auto-select only when this leaves exactly one flight loaded.
+          if (this.flights.length == 1) this.selectedFlightId = this.flights[0].id
           this.clearShareHash()
         }
       } finally {
@@ -278,7 +279,7 @@ export default {
         const added = results.filter(Boolean)
         if (added.length) {
           this.flights = [...this.flights, ...added]
-          if (this.selectedFlightId == null) this.selectedFlightId = added[0].id
+          if (this.flights.length == 1) this.selectedFlightId = this.flights[0].id
         }
       } catch (e) {
         this.parseErrors.push({name: 'shared link', msg: e.message})

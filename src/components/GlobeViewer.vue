@@ -76,6 +76,7 @@ export default {
     this.viewer.scene.globe.tileCacheSize           = 10000
     this.viewer.scene.globe.preloadAncestors        = true
     this.viewer.scene.globe.preloadSiblings         = true
+    this.viewer.scene.globe.depthTestAgainstTerrain = true
     this.viewer.cesiumWidget.creditContainer.style.display = 'none'
 
     // Topo basemap, layered on top of the satellite when 2D mode is on.
@@ -94,6 +95,9 @@ export default {
     // middle/ctrl-left drag while in 2D and restore on the way out.
     const ssc = this.viewer.scene.screenSpaceCameraController
     this._defaultRotateEvents = ssc.rotateEventTypes
+    // Keep the camera back from the ground; very close-up zoom tends to
+    // produce z-fighting and brief peeks under unloaded terrain tiles.
+    ssc.minimumZoomDistance = 50
 
     this.applySceneMode()
     this.syncFlights()
