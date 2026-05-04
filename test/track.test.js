@@ -206,3 +206,88 @@ describe('Track.coordAt', () => {
     expect(Math.abs(c.lonDeg - expectedLon) < 1e-6).toBe(true)
   })
 })
+
+
+describe('Track.toPlain / fromPlain round-trip', () => {
+  // Build a track with thermals/glides so the analysis arrays have
+  // entries to round-trip; lonStep is small (paraglider speeds) and we
+  // include a long climb segment to trigger thermal detection.
+  const buildEnriched = () => {
+    const fixes = []
+    const n = 60
+    const t0 = new Date(Date.UTC(2024, 5, 15, 10, 0, 0))
+    for (let i = 0; i < n; i++) {
+      // First half: climb at 2 m/s. Second half: glide.
+      const climb = i < n / 2 ? i * 2 : (n / 2) * 2 - (i - n / 2) * 0.5
+      fixes.push(Coord.deg(45, 10 + i * 0.0001, 1000 + climb,
+                           new Date(t0.getTime() + i * 1000)))
+    }
+    return new Track(fixes)
+  }
+
+  it('preserves all typed array data verbatim', () => {
+    const t  = buildEnriched()
+    const p  = t.toPlain()
+    const t2 = Track.fromPlain(p)
+    expect(t2.lat).toBe(t.lat)              // typed-array reference identity
+    expect(t2.lon).toBe(t.lon)
+    expect(t2.ele).toBe(t.ele)
+    expect(t2.t).toBe(t.t)
+    expect(t2.s).toBe(t.s)
+    expect(t2.speed).toBe(t.speed)
+    expect(t2.climb).toBe(t.climb)
+    expect(t2.tec).toBe(t.tec)
+    expect(t2.progress).toBe(t.progress)
+  })
+
+  it('preserves header scalars', () => {
+    const t  = buildEnriched()
+    t.pilotName = 'Test Pilot'
+    t.gliderType = 'TestWing'
+    t.filename = 'a.igc'
+    const t2 = Track.fromPlain(t.toPlain())
+    expect(t2.pilotName).toBe('Test Pilot')
+    expect(t2.gliderType).toBe('TestWing')
+    expect(t2.filename).toBe('a.igc')
+    expect(t2.dayOffset).toBe(t.dayOffset)
+    expect(t2.elevationData).toBe(t.elevationData)
+    expect(t2.totalDzPositive).toBe(t.totalDzPositive)
+  })
+
+  it('rebuilds bounds objects with matching min/max', () => {
+    const t  = buildEnriched()
+    const t2 = Track.fromPlain(t.toPlain())
+    for (const k of ['ele', 't', 'speed', 'climb', 'tec']) {
+      expect(t2.bounds[k].min).toBe(t.bounds[k].min)
+      expect(t2.bounds[k].max).toBe(t.bounds[k].max)
+    }
+  })
+
+  it('rebuilt bounds.time tuple holds Date instances', () => {
+    const t  = buildEnriched()
+    const t2 = Track.fromPlain(t.toPlain())
+    expect(t2.bounds.time.min).toBeInstanceOf(Date)
+    expect(t2.bounds.time.max).toBeInstanceOf(Date)
+    expect(t2.bounds.time.min.getTime()).toBe(t.bounds.time.min.getTime())
+    expect(t2.bounds.time.max.getTime()).toBe(t.bounds.time.max.getTime())
+  })
+
+  it('preserves analysis arrays', () => {
+    const t  = buildEnriched()
+    const t2 = Track.fromPlain(t.toPlain())
+    expect(t2.thermals).toBe(t.thermals)
+    expect(t2.glides).toBe(t.glides)
+    expect(t2.dives).toBe(t.dives)
+  })
+
+  it('reconstructed track produces matching coordAt result', () => {
+    const t  = buildEnriched()
+    const t2 = Track.fromPlain(t.toPlain())
+    const dt = new Date(t.t[5] * 1000 + 500)
+    const a = t.coordAt(dt)
+    const b = t2.coordAt(dt)
+    expect(b.lat).toBe(a.lat)
+    expect(b.lon).toBe(a.lon)
+    expect(b.ele).toBe(a.ele)
+  })
+})

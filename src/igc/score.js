@@ -44,7 +44,7 @@ const eleAt = (fixes, point) => {
 // {legs, tps} where each leg is {a:{lon,lat,ele}, b:{lon,lat,ele}} and
 // each tp is the same point shape. Returns null when the solver didn't
 // produce a usable route.
-const extractRoute = (result, fixes) => {
+export const extractRoute = (result, fixes) => {
   const legs = result.scoreInfo && result.scoreInfo.legs
   if (!legs || !legs.length) return null
   const pt = p => ({lon: +p.x, lat: +p.y, ele: eleAt(fixes, p)})

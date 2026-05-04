@@ -178,4 +178,30 @@ describe('Bounds', () => {
   it('returns tuple', () => {
     expect(new Bounds([2, 5]).tuple()).toEqual([2, 5])
   })
+
+  it('handles typed arrays the same as plain arrays', () => {
+    const data = [3, 1, 4, 1, 5, 9, 2, 6]
+    const a = new Bounds(data)
+    const b = new Bounds(new Float32Array(data))
+    const c = new Bounds(new Float64Array(data))
+    const d = new Bounds(new Int32Array(data))
+    expect(b.min).toBe(a.min)
+    expect(b.max).toBe(a.max)
+    expect(c.min).toBe(a.min)
+    expect(c.max).toBe(a.max)
+    expect(d.min).toBe(a.min)
+    expect(d.max).toBe(a.max)
+  })
+
+  it('handles single-element array (min == max)', () => {
+    const b = new Bounds(new Float32Array([42]))
+    expect(b.min).toBe(42)
+    expect(b.max).toBe(42)
+  })
+
+  it('handles negative values in typed array', () => {
+    const b = new Bounds(new Float32Array([-3, -7, -1, -5]))
+    expect(b.min).toBe(-7)
+    expect(b.max).toBe(-1)
+  })
 })

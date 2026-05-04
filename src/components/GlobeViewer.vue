@@ -1,12 +1,17 @@
 <script>
-import * as Cesium from 'cesium'
+import {
+  BoundingSphere, CameraEventType, Cartesian3, Cartographic, Color,
+  HeadingPitchRange, ImageryLayer, KeyboardEventModifier, MapMode2D,
+  Math as CesiumMath, Matrix4, Rectangle, Terrain, Transforms,
+  UrlTemplateImageryProvider, Viewer, sampleTerrainMostDetailed,
+} from 'cesium'
 import {aggregateBounds, buildScale, FlightLayer} from '../render/flightRender.js'
 
 
 // Pitch (radians) used by all programmatic camera moves. Negative = looking
 // down. -45° gives a good compromise between top-down map view and a
 // ground-level perspective showing terrain relief.
-const CAMERA_PITCH = -Cesium.Math.toRadians(45)
+const CAMERA_PITCH = -CesiumMath.toRadians(45)
 
 
 // UI flag → entity-group name on the FlightLayer.
@@ -49,18 +54,18 @@ export default {
   },
 
   mounted() {
-    const terrain = Cesium.Terrain.fromWorldTerrain()
+    const terrain = Terrain.fromWorldTerrain()
     this.terrainReady = new Promise((resolve, reject) => {
       terrain.readyEvent.addEventListener(provider => resolve(provider))
       terrain.errorEvent.addEventListener(err => reject(err))
     })
 
-    this.viewer = new Cesium.Viewer(this.$refs.container, {
-      baseLayer: Cesium.ImageryLayer.fromWorldImagery({
+    this.viewer = new Viewer(this.$refs.container, {
+      baseLayer: ImageryLayer.fromWorldImagery({
         maximumAnisotropy: Number.POSITIVE_INFINITY,  // GPU max
       }),
       terrain,
-      mapMode2D:            Cesium.MapMode2D.ROTATE,
+      mapMode2D:            MapMode2D.ROTATE,
       baseLayerPicker:      false,
       geocoder:             false,
       homeButton:           false,
@@ -83,7 +88,7 @@ export default {
     // OpenTopoMap is XContest's basemap of choice; tiles are public but
     // throttled, so this is appropriate for a small viewer.
     this.topoLayer = this.viewer.imageryLayers.addImageryProvider(
-      new Cesium.UrlTemplateImageryProvider({
+      new UrlTemplateImageryProvider({
         url:                'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
         subdomains:         ['a', 'b', 'c'],
         maximumLevel:       17,
@@ -253,13 +258,13 @@ export default {
       for (let k = 0; k < N; k++) {
         const i = Math.round(k * (n - 1) / (N - 1))
         sampleIdx.push(i)
-        carto.push(Cesium.Cartographic.fromDegrees(track.lonDeg(i), track.latDeg(i)))
+        carto.push(Cartographic.fromDegrees(track.lonDeg(i), track.latDeg(i)))
       }
 
       let provider
       try {
         provider = await this.terrainReady
-        await Cesium.sampleTerrainMostDetailed(provider, carto)
+        await sampleTerrainMostDetailed(provider, carto)
       } catch (e) {
         console.warn('terrain sampling failed for', flight.track.filename, e)
         return
@@ -274,10 +279,10 @@ export default {
         console.warn('terrain: ' + missingFirst.length + '/' + N
           + ' samples missing on first pass for', flight.track.filename,
           '(retrying)')
-        const retryCarto = missingFirst.map(k => Cesium.Cartographic.fromDegrees(
+        const retryCarto = missingFirst.map(k => Cartographic.fromDegrees(
           track.lonDeg(sampleIdx[k]), track.latDeg(sampleIdx[k])))
         try {
-          await Cesium.sampleTerrainMostDetailed(provider, retryCarto)
+          await sampleTerrainMostDetailed(provider, retryCarto)
           for (let j = 0; j < missingFirst.length; j++)
             carto[missingFirst[j]].height = retryCarto[j].height
         } catch (e) {
@@ -349,21 +354,21 @@ export default {
       else {
         const spheres = layers.map(l => l.boundingSphere())
         const union = spheres.reduce(
-          (acc, s) => Cesium.BoundingSphere.union(acc, s), spheres[0])
+          (acc, s) => BoundingSphere.union(acc, s), spheres[0])
         this.flyToSphere(union)
       }
     },
 
     flyToSphere(sphere) {
-      const pitch = this.mode2D ? -Cesium.Math.PI_OVER_TWO : CAMERA_PITCH
+      const pitch = this.mode2D ? -CesiumMath.PI_OVER_TWO : CAMERA_PITCH
       // range = 0 lets Cesium compute the distance needed to fit the
       // whole sphere in view at the chosen heading/pitch. Cesium's auto
       // fit is conservative; shrinking the input sphere tightens the
       // resulting framing.
-      const tight = new Cesium.BoundingSphere(sphere.center, sphere.radius * 0.85)
+      const tight = new BoundingSphere(sphere.center, sphere.radius * 0.85)
       this.viewer.camera.flyToBoundingSphere(tight, {
         duration: 1.0,
-        offset:   new Cesium.HeadingPitchRange(0, pitch, 0),
+        offset:   new HeadingPitchRange(0, pitch, 0),
       })
     },
 
@@ -387,7 +392,7 @@ export default {
       const padLon = (maxLon - minLon) * 0.1 || 0.01
       const padLat = (maxLat - minLat) * 0.1 || 0.01
       this.viewer.camera.flyTo({
-        destination: Cesium.Rectangle.fromDegrees(
+        destination: Rectangle.fromDegrees(
           minLon - padLon, minLat - padLat,
           maxLon + padLon, maxLat + padLat),
         duration: 1.0,
@@ -404,10 +409,10 @@ export default {
       // In 3D, restore the default mapping.
       if (this.mode2D) {
         ssc.rotateEventTypes = [
-          Cesium.CameraEventType.LEFT_DRAG,
-          Cesium.CameraEventType.MIDDLE_DRAG,
-          {eventType: Cesium.CameraEventType.LEFT_DRAG,
-           modifier:  Cesium.KeyboardEventModifier.CTRL},
+          CameraEventType.LEFT_DRAG,
+          CameraEventType.MIDDLE_DRAG,
+          {eventType: CameraEventType.LEFT_DRAG,
+           modifier:  KeyboardEventModifier.CTRL},
         ]
       } else
         ssc.rotateEventTypes = this._defaultRotateEvents
@@ -436,15 +441,15 @@ export default {
 
       // Centroid in ECEF.
       const centroid = points.reduce(
-        (a, p) => Cesium.Cartesian3.add(a, p, new Cesium.Cartesian3()),
-        new Cesium.Cartesian3())
-      Cesium.Cartesian3.divideByScalar(centroid, points.length, centroid)
+        (a, p) => Cartesian3.add(a, p, new Cartesian3()),
+        new Cartesian3())
+      Cartesian3.divideByScalar(centroid, points.length, centroid)
 
       // ENU basis at centroid, then convert points to local (e, n, u).
-      const enuToEcef = Cesium.Transforms.eastNorthUpToFixedFrame(centroid)
-      const ecefToEnu = Cesium.Matrix4.inverse(enuToEcef, new Cesium.Matrix4())
-      const local = points.map(p => Cesium.Matrix4.multiplyByPoint(
-        ecefToEnu, p, new Cesium.Cartesian3()))
+      const enuToEcef = Transforms.eastNorthUpToFixedFrame(centroid)
+      const ecefToEnu = Matrix4.inverse(enuToEcef, new Matrix4())
+      const local = points.map(p => Matrix4.multiplyByPoint(
+        ecefToEnu, p, new Cartesian3()))
 
       // PCA on the 2D (e, n) projection to find the principal axis.
       let see = 0, snn = 0, sen = 0
@@ -466,15 +471,15 @@ export default {
 
       // Camera basis in local ENU. Pitch follows current top-down toggle:
       // -90° in 2D mode, -45° otherwise.
-      const pitch = this.mode2D ? -Cesium.Math.PI_OVER_TWO : CAMERA_PITCH
+      const pitch = this.mode2D ? -CesiumMath.PI_OVER_TWO : CAMERA_PITCH
       const cp = Math.cos(pitch), sp = Math.sin(pitch)
       const ch = Math.cos(heading), sh = Math.sin(heading)
       // Cesium's HeadingPitchRange: heading 0 = +y (north), pitch 0 = horizontal,
       // negative pitch = looking down. View direction (camera→target) in ENU:
-      const view  = new Cesium.Cartesian3(sh * cp,  ch * cp,  sp)
-      const right = new Cesium.Cartesian3(ch,      -sh,        0)
+      const view  = new Cartesian3(sh * cp,  ch * cp,  sp)
+      const right = new Cartesian3(ch,      -sh,        0)
       // up = right × view
-      const upVec = Cesium.Cartesian3.cross(right, view, new Cesium.Cartesian3())
+      const upVec = Cartesian3.cross(right, view, new Cartesian3())
 
       // Cesium's fov applies to the larger viewport dimension.
       const cam    = this.viewer.camera
@@ -490,9 +495,9 @@ export default {
       const MARGIN = 1.05
       let needed = 0
       for (const v of local) {
-        const sx = Cesium.Cartesian3.dot(v, right)
-        const sy = Cesium.Cartesian3.dot(v, upVec)
-        const sz = Cesium.Cartesian3.dot(v, view)
+        const sx = Cartesian3.dot(v, right)
+        const sy = Cartesian3.dot(v, upVec)
+        const sz = Cartesian3.dot(v, view)
         const rx = Math.abs(sx) * MARGIN / tanH + sz
         const ry = Math.abs(sy) * MARGIN / tanV + sz
         if (needed < rx) needed = rx
@@ -502,10 +507,10 @@ export default {
       // computation can yield a tiny range; keep the camera at least 100m back.
       if (needed < 100) needed = 100
 
-      const sphere = new Cesium.BoundingSphere(centroid, 0)
+      const sphere = new BoundingSphere(centroid, 0)
       this.viewer.camera.flyToBoundingSphere(sphere, {
         duration: 1.0,
-        offset:   new Cesium.HeadingPitchRange(heading, pitch, needed),
+        offset:   new HeadingPitchRange(heading, pitch, needed),
       })
     },
 
@@ -521,11 +526,11 @@ export default {
         if (t < tt[0] || tt[tt.length - 1] < t) continue
         const c = f.track.coordAt(new Date(t * 1000))
         this.hoverEntities.push(this.viewer.entities.add({
-          position: Cesium.Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele),
+          position: Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele),
           point: {
             pixelSize:    10,
-            color:        Cesium.Color.fromCssColorString(f.color),
-            outlineColor: Cesium.Color.WHITE,
+            color:        Color.fromCssColorString(f.color),
+            outlineColor: Color.WHITE,
             outlineWidth: 1,
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },

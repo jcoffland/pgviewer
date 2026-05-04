@@ -85,7 +85,7 @@ const fuseAltitudes = fixes => {
 // to a local equirectangular meter frame around the first coord so
 // epsilon is in meters. Vertical included so pure thermal climbs aren't
 // collapsed.
-const decimateCoords = (coords, epsilon) => {
+export const decimateCoords = (coords, epsilon) => {
   const n = coords.length
   if (n < 3) return coords.slice()
   const R = 6371008.7714

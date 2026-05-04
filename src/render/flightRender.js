@@ -6,7 +6,10 @@
 // `setVisible(group, bool)` helpers; the viewer owns one per flight and
 // rebuilds the track sub-layer when the coloring choice changes.
 
-import * as Cesium from 'cesium'
+import {
+  BoundingSphere, Cartesian2, Cartesian3, Color, Entity,
+  HorizontalOrigin, LabelStyle, Material, PolylineCollection, VerticalOrigin,
+} from 'cesium'
 import {
   Bounds, Scale, ZeroCenteredScale,
   defaultGradient, bilinearGradient,
@@ -20,20 +23,20 @@ const ANALYSIS_WIDTH    = 3
 const TASK_WIDTH        = 1
 const N_BUCKETS         = 32
 
-const SHADOW_FILL       = Cesium.Color.fromCssColorString('#000000').withAlpha(0.3)
-const THERMAL_COLOR     = Cesium.Color.fromCssColorString('#ff3333')
-const GLIDE_COLOR       = Cesium.Color.fromCssColorString('#33ff33')
-const DIVE_COLOR        = Cesium.Color.fromCssColorString('#3333ff')
-const TASK_COLOR        = Cesium.Color.fromCssColorString('#ff33ff')
+const SHADOW_FILL       = Color.fromCssColorString('#000000').withAlpha(0.3)
+const THERMAL_COLOR     = Color.fromCssColorString('#ff3333')
+const GLIDE_COLOR       = Color.fromCssColorString('#33ff33')
+const DIVE_COLOR        = Color.fromCssColorString('#3333ff')
+const TASK_COLOR        = Color.fromCssColorString('#ff33ff')
 
 
-const rgbaToCesium = ([r, g, b, a]) => new Cesium.Color(r, g, b, a)
-const hexToCesium  = hex            => Cesium.Color.fromCssColorString(hex)
+const rgbaToCesium = ([r, g, b, a]) => new Color(r, g, b, a)
+const hexToCesium  = hex            => Color.fromCssColorString(hex)
 
 
 // Build a flat [lon, lat, ele, ...] degrees array from a track over the
 // half-open index range [a, b). Defaults to the whole track. Output goes
-// through Cesium.fromDegreesArrayHeights.
+// through fromDegreesArrayHeights.
 const cartesians = (track, a = 0, b = track.lat.length) => {
   const out = new Array((b - a) * 3)
   let k = 0
@@ -42,7 +45,7 @@ const cartesians = (track, a = 0, b = track.lat.length) => {
     out[k++] = track.lat[i] * 180 / Math.PI
     out[k++] = track.ele[i]
   }
-  return Cesium.Cartesian3.fromDegreesArrayHeights(out)
+  return Cartesian3.fromDegreesArrayHeights(out)
 }
 
 
@@ -104,7 +107,7 @@ const segmentValue = (track, key, i) => {
 // One polyline per maximal run of consecutive segments sharing a color
 // bucket. Returns a PolylineCollection ready to add to scene.primitives.
 const buildTrackCollection = (flight, key, scale) => {
-  const coll  = new Cesium.PolylineCollection()
+  const coll  = new PolylineCollection()
   const track = flight.track
   const n     = track.lat.length
   if (n < 2) return coll
@@ -113,7 +116,7 @@ const buildTrackCollection = (flight, key, scale) => {
     coll.add({
       positions: cartesians(track),
       width:     TRACK_WIDTH,
-      material:  Cesium.Material.fromType('Color',
+      material:  Material.fromType('Color',
         {color: hexToCesium(flight.color)}),
     })
     return coll
@@ -137,7 +140,7 @@ const buildTrackCollection = (flight, key, scale) => {
       coll.add({
         positions: cartesians(track, runStart, i + 1),
         width:     TRACK_WIDTH,
-        material:  Cesium.Material.fromType('Color',
+        material:  Material.fromType('Color',
           {color: colors[buckets[runStart]]}),
       })
       runStart = i
@@ -159,9 +162,9 @@ const buildAnalysis = (flight, slices, color, kind) => {
     const c1  = t.coord(b)
     const mid = c0.halfwayTo(c1)
 
-    out.push(new Cesium.Entity({
+    out.push(new Entity({
       polyline: {
-        positions: Cesium.Cartesian3.fromDegreesArrayHeights([
+        positions: Cartesian3.fromDegreesArrayHeights([
           c0.lonDeg, c0.latDeg, c0.ele,
           c1.lonDeg, c1.latDeg, c1.ele,
         ]),
@@ -183,24 +186,24 @@ const buildAnalysis = (flight, slices, color, kind) => {
     else
       label = (-dz).toFixed(0) + 'm at ' + (dz / dt).toFixed(1) + 'm/s'
 
-    out.push(new Cesium.Entity({
-      position: Cesium.Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele),
+    out.push(new Entity({
+      position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele),
       point: {
         pixelSize:    6,
         color,
-        outlineColor: Cesium.Color.BLACK,
+        outlineColor: Color.BLACK,
         outlineWidth: 1,
       },
       label: {
         text:            label,
         font:            '11px sans-serif',
-        fillColor:       Cesium.Color.WHITE,
-        outlineColor:    Cesium.Color.BLACK,
+        fillColor:       Color.WHITE,
+        outlineColor:    Color.BLACK,
         outlineWidth:    2,
-        style:           Cesium.LabelStyle.FILL_AND_OUTLINE,
-        pixelOffset:     new Cesium.Cartesian2(8, -14),
+        style:           LabelStyle.FILL_AND_OUTLINE,
+        pixelOffset:     new Cartesian2(8, -14),
         showBackground:  true,
-        backgroundColor: Cesium.Color.BLACK.withAlpha(0.6),
+        backgroundColor: Color.BLACK.withAlpha(0.6),
       },
     }))
   }
@@ -217,25 +220,25 @@ const buildTask = flight => {
   for (const tp of decl.tps) {
     if (seen.has(tp.name)) continue
     seen.add(tp.name)
-    out.push(new Cesium.Entity({
-      position: Cesium.Cartesian3.fromDegrees(
+    out.push(new Entity({
+      position: Cartesian3.fromDegrees(
         tp.coord.lonDeg, tp.coord.latDeg, 0),
       point: {
         pixelSize:    8,
         color:        TASK_COLOR,
-        outlineColor: Cesium.Color.BLACK,
+        outlineColor: Color.BLACK,
         outlineWidth: 1,
       },
       label: {
         text:            tp.name,
         font:            '11px sans-serif',
-        fillColor:       Cesium.Color.WHITE,
-        outlineColor:    Cesium.Color.BLACK,
+        fillColor:       Color.WHITE,
+        outlineColor:    Color.BLACK,
         outlineWidth:    2,
-        style:           Cesium.LabelStyle.FILL_AND_OUTLINE,
-        pixelOffset:     new Cesium.Cartesian2(10, 0),
+        style:           LabelStyle.FILL_AND_OUTLINE,
+        pixelOffset:     new Cartesian2(10, 0),
         showBackground:  true,
-        backgroundColor: Cesium.Color.BLACK.withAlpha(0.6),
+        backgroundColor: Color.BLACK.withAlpha(0.6),
       },
     }))
   }
@@ -247,9 +250,9 @@ const buildTask = flight => {
     if (seenRadius.has(key)) continue
     seenRadius.add(key)
     const ring = circleCoords(tp.coord, tp.radius)
-    out.push(new Cesium.Entity({
+    out.push(new Entity({
       polyline: {
-        positions:     Cesium.Cartesian3.fromDegreesArray(
+        positions:     Cartesian3.fromDegreesArray(
           ring.flatMap(c => [c.lonDeg, c.latDeg])),
         width:         TASK_WIDTH,
         material:      TASK_COLOR,
@@ -262,9 +265,9 @@ const buildTask = flight => {
   for (const tp of decl.tps) {
     if (!prev) {prev = tp; continue}
     if (prev.name == tp.name) continue
-    out.push(new Cesium.Entity({
+    out.push(new Entity({
       polyline: {
-        positions: Cesium.Cartesian3.fromDegreesArray([
+        positions: Cartesian3.fromDegreesArray([
           prev.coord.lonDeg, prev.coord.latDeg,
           tp.coord.lonDeg,   tp.coord.latDeg,
         ]),
@@ -307,7 +310,7 @@ const buildShadowWall = flight => {
       wall.minimumHeights = safe
     } else wall.minimumHeights = src
   }
-  return [new Cesium.Entity({wall})]
+  return [new Entity({wall})]
 }
 
 
@@ -323,12 +326,12 @@ const buildRoute = flight => {
   if (!route || !route.legs || !route.legs.length) return []
   const out = []
 
-  const lineMaterial = Cesium.Color.WHITE
+  const lineMaterial = Color.WHITE
 
   for (const leg of route.legs) {
-    out.push(new Cesium.Entity({
+    out.push(new Entity({
       polyline: {
-        positions: Cesium.Cartesian3.fromDegreesArrayHeights([
+        positions: Cartesian3.fromDegreesArrayHeights([
           leg.a.lon, leg.a.lat, leg.a.ele,
           leg.b.lon, leg.b.lat, leg.b.ele,
         ]),
@@ -341,12 +344,12 @@ const buildRoute = flight => {
   // Turnpoint markers (anchored at center on the fix's altitude).
   const tps = route.tps || []
   for (const tp of tps) {
-    out.push(new Cesium.Entity({
-      position: Cesium.Cartesian3.fromDegrees(tp.lon, tp.lat, tp.ele),
+    out.push(new Entity({
+      position: Cartesian3.fromDegrees(tp.lon, tp.lat, tp.ele),
       billboard: {
         image:           TURNPOINT_ICON,
-        verticalOrigin:  Cesium.VerticalOrigin.CENTER,
-        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin:  VerticalOrigin.CENTER,
+        horizontalOrigin: HorizontalOrigin.CENTER,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     }))
@@ -361,21 +364,21 @@ const buildRoute = flight => {
     const deg = i => [t.lon[i] * 180 / Math.PI, t.lat[i] * 180 / Math.PI, t.ele[i]]
     const [lo0, la0, el0] = deg(0)
     const [loN, laN, elN] = deg(n - 1)
-    out.push(new Cesium.Entity({
-      position: Cesium.Cartesian3.fromDegrees(lo0, la0, el0),
+    out.push(new Entity({
+      position: Cartesian3.fromDegrees(lo0, la0, el0),
       billboard: {
         image: START_ICON,
-        verticalOrigin:  Cesium.VerticalOrigin.CENTER,
-        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin:  VerticalOrigin.CENTER,
+        horizontalOrigin: HorizontalOrigin.CENTER,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     }))
-    out.push(new Cesium.Entity({
-      position: Cesium.Cartesian3.fromDegrees(loN, laN, elN),
+    out.push(new Entity({
+      position: Cartesian3.fromDegrees(loN, laN, elN),
       billboard: {
         image: END_ICON,
-        verticalOrigin:  Cesium.VerticalOrigin.CENTER,
-        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin:  VerticalOrigin.CENTER,
+        horizontalOrigin: HorizontalOrigin.CENTER,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     }))
@@ -410,7 +413,7 @@ export class FlightLayer {
     this.viewer = null
 
     this.trackColl = coloringKey == 'hidden'
-      ? new Cesium.PolylineCollection()
+      ? new PolylineCollection()
       : buildTrackCollection(flight, coloringKey, scales[coloringKey])
 
     // null entries are built on first visibility request.
@@ -445,7 +448,7 @@ export class FlightLayer {
     this.coloringKey = coloringKey
     if (this.viewer) viewer.scene.primitives.remove(this.trackColl)
     this.trackColl = coloringKey == 'hidden'
-      ? new Cesium.PolylineCollection()
+      ? new PolylineCollection()
       : buildTrackCollection(this.flight, coloringKey, this.scales[coloringKey])
     if (this.viewer) viewer.scene.primitives.add(this.trackColl)
   }
@@ -504,6 +507,6 @@ export class FlightLayer {
 
   // BoundingSphere covering all coords. Used by camera.flyTo.
   boundingSphere() {
-    return Cesium.BoundingSphere.fromPoints(cartesians(this.flight.track))
+    return BoundingSphere.fromPoints(cartesians(this.flight.track))
   }
 }
