@@ -473,20 +473,30 @@ export class FlightLayer {
   }
 
 
+  // Free a built decoration group: remove its entities from the viewer
+  // and clear the cache slot so the next show rebuilds.
+  _release(group) {
+    const ents = this.entityGroups[group]
+    if (!ents) return
+    if (this.viewer) for (const e of ents) this.viewer.entities.remove(e)
+    this.entityGroups[group] = null
+  }
+
+
   setTrackVisible(v) {
     this.trackColl.show = v
   }
 
 
   setShadowVisible(v) {
-    if (!v && !this.entityGroups.shadowWall) return
-    for (const e of this._ensure('shadowWall')) e.show = v
+    if (!v) return this._release('shadowWall')
+    for (const e of this._ensure('shadowWall')) e.show = true
   }
 
 
   setEntityGroupVisible(group, v) {
-    if (!v && !this.entityGroups[group]) return
-    for (const e of this._ensure(group)) e.show = v
+    if (!v) return this._release(group)
+    for (const e of this._ensure(group)) e.show = true
   }
 
 
