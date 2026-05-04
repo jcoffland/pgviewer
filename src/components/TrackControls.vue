@@ -55,7 +55,7 @@ export default {
     typeIcon(f) {return f.score ? TYPE_ICONS[f.score.icon] : null},
     typeLabel(f) {return f.score ? f.score.name : ''},
     pointsStr(f) {return f.score ? f.score.score.toFixed(2) : '—'},
-    bonusStr(f) {return f.score ? f.score.bonus.toFixed(1) + '\u00d7' : '—'},
+    bonusStr(f) {return f.score ? f.score.bonus.toFixed(1) + 'x' : '—'},
 
     // Flag emoji from a 2-letter ISO country code, via regional indicator
     // codepoints. Rendering depends on platform fonts; falls back to the
@@ -216,18 +216,15 @@ export default {
         .detail
           .detail-head
             .swatch(:style='{background: selected.color}')
-            .detail-title(:title='selected.track.pilotName || selected.track.filename') {{ selected.track.pilotName || selected.track.filename }}
+            .detail-title(:title='legendTitle(selected)') {{ legendFor(selected) }}
           .detail-row
             span.k {{ $t('Glider') }}
             span.v(:title='selected.track.gliderType || ""') {{ selected.track.gliderType || '<unknown>' }}
-          .detail-row(v-if='selected.takeoff')
-            span.k {{ $t('Site') }}
-            span.v(:title='siteTitle(selected)')
-              span.flag {{ siteFlag(selected) }}
-              | {{ siteText(selected) }}
           .detail-row
-            span.k {{ $t('File') }}
-            span.v(:title='selected.track.filename || ""') {{ selected.track.filename || '<unknown>' }}
+            span.k {{ $t('Site') }}
+            span.v(:title='siteTitle(selected) || ""')
+              span.flag(v-if='selected.takeoff') {{ siteFlag(selected) }}
+              | {{ siteText(selected) || '<unknown>' }}
           .detail-row
             span.k {{ $t('Distance') }}
             span.v(:title='distanceKm(selected) + " km"') {{ distanceKm(selected) }} km
@@ -266,9 +263,12 @@ export default {
           .detail-row
             span.k {{ $t('Bonus') }}
             span.v(:title='bonusStr(selected)') {{ bonusStr(selected) }}
-          .detail-row(v-if='comments(selected)')
+          .detail-row
             span.k {{ $t('Comments') }}
             span.v(:title='comments(selected)') {{ comments(selected) }}
+          .detail-row
+            span.k {{ $t('File') }}
+            span.v(:title='selected.track.filename || ""') {{ selected.track.filename || '<unknown>' }}
 </template>
 
 
