@@ -2,8 +2,9 @@
 import {
   BoundingSphere, CameraEventType, Cartesian3, Cartographic, Color,
   HeadingPitchRange, ImageryLayer, KeyboardEventModifier, MapMode2D,
-  Math as CesiumMath, Matrix4, Rectangle, Terrain, Transforms,
-  UrlTemplateImageryProvider, Viewer, sampleTerrainMostDetailed,
+  Math as CesiumMath, Matrix4, Rectangle, ScreenSpaceEventHandler,
+  ScreenSpaceEventType, Terrain, Transforms, UrlTemplateImageryProvider,
+  Viewer, sampleTerrainMostDetailed,
 } from 'cesium'
 import {aggregateBounds, buildScale, FlightLayer} from '../render/flightRender.js'
 
@@ -30,6 +31,44 @@ const PRIM_TOGGLE_MAP = {
 }
 
 
+// Map-imagery provider registry. Each entry is a factory returning a
+// Cesium ImageryProvider (or a Promise resolving to one). The user
+// picks one for 2D and one for 3D; selections persist via localStorage
+// in App.vue.
+//
+// Tile sources:
+//   satellite — Cesium ion world imagery (high-res aerial).
+//   topo      — OpenTopoMap; throttled public tiles.
+//   osm       — OpenStreetMap standard tiles; ditto.
+export const MAP_PROVIDERS = {
+  satellite: {
+    label: 'Satellite',
+    create: () => ImageryLayer.fromWorldImagery({
+      maximumAnisotropy: Number.POSITIVE_INFINITY,
+    }),
+  },
+  topo: {
+    label: 'OpenTopoMap',
+    create: () => new ImageryLayer(new UrlTemplateImageryProvider({
+      url:           'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
+      subdomains:    ['a', 'b', 'c'],
+      maximumLevel:  17,
+      credit:        'Map data: © OpenStreetMap, SRTM | Map style: © OpenTopoMap (CC-BY-SA)',
+    })),
+  },
+  osm: {
+    label: 'OpenStreetMap',
+    create: () => new ImageryLayer(new UrlTemplateImageryProvider({
+      url:           'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      maximumLevel:  19,
+      credit:        '© OpenStreetMap contributors',
+    })),
+  },
+}
+
+export const MAP_PROVIDERS_LIST = ['satellite', 'topo', 'osm']
+
+
 export default {
   props: {
     flights:           {type: Array, required: true},
@@ -44,15 +83,20 @@ export default {
     hoverTime:         {type: Number, default: null},
     showEmpty:         {type: Boolean, default: true},
     mode2D:            Boolean,
+    mapType:           {type: String, default: 'satellite'},
+    selectedThermalIdx: {type: Number, default: -1},
   },
 
-  emits: ['terrain-ready'],
+  emits: ['terrain-ready', 'thermal-clicked', 'thermal-double-clicked'],
 
   data() {
     return {
       viewer:        null,
       layers:        new Map(),  // flight id → FlightLayer
-      hoverEntities: [],
+      // Persistent hover decoration: one dot per loaded flight, kept
+      // and re-shown on each hover frame to avoid flicker from
+      // entity creation/destruction.
+      hoverDots:     new Map(),  // flight id → Entity
       // In-flight sampleTerrainForFlight calls keyed by flight id, used
       // to dedupe rapid re-selection of the same flight.
       terrainPending: new Map(),
@@ -67,9 +111,10 @@ export default {
     })
 
     this.viewer = new Viewer(this.$refs.container, {
-      baseLayer: ImageryLayer.fromWorldImagery({
-        maximumAnisotropy: Number.POSITIVE_INFINITY,  // GPU max
-      }),
+      // Start with no imagery; we add the chosen provider below. Cesium
+      // requires *something* though, so pass a translucent black layer
+      // as a placeholder that we'll remove.
+      baseLayer: false,
       terrain,
       mapMode2D:            MapMode2D.ROTATE,
       baseLayerPicker:      false,
@@ -90,17 +135,11 @@ export default {
     this.viewer.scene.globe.depthTestAgainstTerrain = true
     this.viewer.cesiumWidget.creditContainer.style.display = 'none'
 
-    // Topo basemap, layered on top of the satellite when 2D mode is on.
-    // OpenTopoMap is XContest's basemap of choice; tiles are public but
-    // throttled, so this is appropriate for a small viewer.
-    this.topoLayer = this.viewer.imageryLayers.addImageryProvider(
-      new UrlTemplateImageryProvider({
-        url:                'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png',
-        subdomains:         ['a', 'b', 'c'],
-        maximumLevel:       17,
-        credit:             'Map data: © OpenStreetMap, SRTM | Map style: © OpenTopoMap (CC-BY-SA)',
-      }))
-    this.topoLayer.show = this.mode2D
+    // Active imagery layer for the current scene mode. Swapped on
+    // mode change or when the user picks a different provider for the
+    // active mode. Only one base layer at a time.
+    this.activeBaseLayer = null
+    this.applyMapProvider()
 
     // Remember the default rotate event mapping so we can extend it with
     // middle/ctrl-left drag while in 2D and restore on the way out.
@@ -112,9 +151,37 @@ export default {
 
     this.applySceneMode()
     this.syncFlights()
+
+    // Disable Cesium's default LEFT_DOUBLE_CLICK behaviour (which sets
+    // trackedEntity and animates the camera into orbit). We use double
+    // click for "fly to thermal".
+    this.viewer.screenSpaceEventHandler.removeInputAction(
+      ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
+
+    // Picking: a left-click on an entity tagged with `thermalIdx`
+    // (the thermal bar, center line, or T# label) selects that thermal
+    // in the Thermals panel. A double-click on a center line flies to
+    // the thermal; single click on a non-center entity just selects.
+    this.pickHandler = new ScreenSpaceEventHandler(this.viewer.scene.canvas)
+    this.pickHandler.setInputAction(e => {
+      const picked = this.viewer.scene.pick(e.position)
+      if (!picked) return
+      const ent = picked.id
+      if (!ent || typeof ent.thermalIdx != 'number') return
+      this.$emit('thermal-clicked', ent.thermalIdx)
+    }, ScreenSpaceEventType.LEFT_CLICK)
+    this.pickHandler.setInputAction(e => {
+      const picked = this.viewer.scene.pick(e.position)
+      if (!picked) return
+      const ent = picked.id
+      if (!ent || typeof ent.thermalIdx != 'number') return
+      if (!ent.thermalCenterLine) return
+      this.$emit('thermal-double-clicked', ent.thermalIdx)
+    }, ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
   },
 
   beforeUnmount() {
+    if (this.pickHandler) this.pickHandler.destroy()
     if (this.viewer) this.viewer.destroy()
   },
 
@@ -130,6 +197,8 @@ export default {
     showRoute:         'syncVisibility',
     hoverTime:         'syncHover',
     mode2D:            'applySceneMode',
+    mapType:           'applyMapProvider',
+    selectedThermalIdx: 'syncSelectedThermal',
   },
 
   methods: {
@@ -152,6 +221,8 @@ export default {
         if (!present.has(id)) {
           this.layers.get(id).detach(this.viewer)
           this.layers.delete(id)
+          const dot = this.hoverDots.get(id)
+          if (dot) {this.viewer.entities.remove(dot); this.hoverDots.delete(id)}
           removedAny = true
         }
 
@@ -346,10 +417,24 @@ export default {
         const isSelected = f.id == this.selectedId
         layer.setTrackVisible(!f.hidden)
         layer.setShadowVisible(isSelected && this.showShadow && !this.mode2D)
+        // Update each layer's selected-thermal index BEFORE building the
+        // thermals group so the colors are right on first render.
+        layer.selectedThermal = isSelected ? this.selectedThermalIdx : -1
         for (const [flag, group] of Object.entries(TOGGLE_MAP))
           layer.setEntityGroupVisible(group, isSelected && this[flag])
         for (const [flag, group] of Object.entries(PRIM_TOGGLE_MAP))
           layer.setPrimitiveGroupVisible(group, isSelected && this[flag])
+      }
+    },
+
+    // Push the current thermal selection into all layers; rebuilds only
+    // the thermal-line entities of each layer.
+    syncSelectedThermal() {
+      for (const f of this.flights) {
+        const layer = this.layers.get(f.id)
+        if (!layer) continue
+        const idx = f.id == this.selectedId ? this.selectedThermalIdx : -1
+        layer.setSelectedThermal(idx)
       }
     },
 
@@ -424,9 +509,35 @@ export default {
         ]
       } else
         ssc.rotateEventTypes = this._defaultRotateEvents
-      this.topoLayer.show = this.mode2D
       this.syncVisibility()
       this.flyToAll()
+    },
+
+    // Swap the active base imagery layer to the user's chosen provider.
+    // Provider creation may be async (Cesium ion world imagery returns
+    // a Promise<ImageryLayer>); the install closure checks whether its
+    // request id is still the desired one before touching layers, so a
+    // late-arriving Promise from a superseded request is dropped quietly.
+    // The old layer is removed AFTER the new one is added, to avoid a
+    // brief blank flash and to give Cesium a frame to migrate state
+    // before destroying the prior layer.
+    applyMapProvider() {
+      if (!this.viewer) return
+      const id  = this.mapType
+      const def = MAP_PROVIDERS[id] || MAP_PROVIDERS.satellite
+      this._mapDesired = id
+      const result = def.create()
+      const install = layer => {
+        if (this._mapDesired != id) return       // superseded; drop silently
+        if (!this.viewer) return                 // unmounted while loading
+        const layers = this.viewer.imageryLayers
+        const old    = this.activeBaseLayer
+        layers.add(layer, 0)
+        this.activeBaseLayer = layer
+        if (old) layers.remove(old, true)
+      }
+      if (result && typeof result.then == 'function') result.then(install)
+      else install(result)
     },
 
     flyToAll() {
@@ -435,16 +546,73 @@ export default {
     },
 
     flyToHover() {
-      if (!this.hoverEntities.length) return
-      const positions = this.hoverEntities.map(e => e.position.getValue())
+      const positions = []
+      for (const dot of this.hoverDots.values())
+        if (dot.show) positions.push(dot.position.getValue())
+      if (!positions.length) return
       this.flyToPoints(positions)
+    },
+
+
+    // Fit a thermal segment [a, b] of the given flight in the camera
+    // view. Sampled points: pilot fixes inside the segment plus the 8
+    // corners of the thermal cylinders' lat/lon/ele bounding box, so
+    // the column's full footprint is framed (not just the pilot
+    // track, which can sit off-center within the cylinders). Side-on
+    // view (pitch 0°) and extra margin so the camera pulls back.
+    flyToThermal(flight, range) {
+      if (!flight || !range) return
+      const [a, b] = range
+      const t = flight.track
+      const points = []
+      const stride = Math.max(1, Math.floor((b - a + 1) / 64))
+      for (let i = a; i <= b; i += stride) {
+        const lonDeg = t.lon[i] * 180 / Math.PI
+        const latDeg = t.lat[i] * 180 / Math.PI
+        points.push(Cartesian3.fromDegrees(lonDeg, latDeg, t.ele[i]))
+      }
+      // Cylinder bbox: walk fixes with valid core data, accumulate
+      // (coreLon ± r, coreLat ± r, ele) bounds, push 8 corners.
+      const R_E = 6371000
+      let lonMin = Infinity, lonMax = -Infinity
+      let latMin = Infinity, latMax = -Infinity
+      let eleMin = Infinity, eleMax = -Infinity
+      let any = false
+      for (let i = a; i <= b; i++) {
+        const cx = t.coreX ? t.coreX[i] : NaN
+        const cy = t.coreY ? t.coreY[i] : NaN
+        const r  = t.coreRadius ? t.coreRadius[i] : NaN
+        if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue
+        if (!Number.isFinite(r)) continue
+        const cosLat  = Math.cos(t.lat[i])
+        const coreLon = t.lon[i] + cx / (R_E * cosLat)
+        const coreLat = t.lat[i] + cy / R_E
+        const dLon    = r / (R_E * cosLat)
+        const dLat    = r / R_E
+        if (coreLon - dLon < lonMin) lonMin = coreLon - dLon
+        if (lonMax < coreLon + dLon) lonMax = coreLon + dLon
+        if (coreLat - dLat < latMin) latMin = coreLat - dLat
+        if (latMax < coreLat + dLat) latMax = coreLat + dLat
+        if (t.ele[i] < eleMin) eleMin = t.ele[i]
+        if (eleMax < t.ele[i]) eleMax = t.ele[i]
+        any = true
+      }
+      if (any) {
+        const toDeg = 180 / Math.PI
+        for (const lo of [lonMin, lonMax])
+          for (const la of [latMin, latMax])
+            for (const el of [eleMin, eleMax])
+              points.push(Cartesian3.fromDegrees(
+                lo * toDeg, la * toDeg, el))
+      }
+      this.flyToPoints(points, 0, 1.6)
     },
 
     // Fit a set of 3D points in the camera view at fixed pitch -45°.
     // Heading is chosen so the points spread along screen-x (PCA on the
     // east/north plane). Range is computed from the actual FOV so all
     // points fit with a small margin.
-    flyToPoints(points) {
+    flyToPoints(points, pitchOverride = null, marginScale = 1) {
       if (!points.length) return
 
       // Centroid in ECEF.
@@ -478,8 +646,12 @@ export default {
       const heading = Math.atan2(-axisN, axisE)
 
       // Camera basis in local ENU. Pitch follows current top-down toggle:
-      // -90° in 2D mode, -45° otherwise.
-      const pitch = this.mode2D ? -CesiumMath.PI_OVER_TWO : CAMERA_PITCH
+      // -90° in 2D mode, -45° otherwise. Callers may override (e.g. the
+      // thermal flyTo wants a flatter -15° to see column tilt).
+      let pitch
+      if (pitchOverride != null) pitch = pitchOverride
+      else if (this.mode2D)      pitch = -CesiumMath.PI_OVER_TWO
+      else                       pitch = CAMERA_PITCH
       const cp = Math.cos(pitch), sp = Math.sin(pitch)
       const ch = Math.cos(heading), sh = Math.sin(heading)
       // Cesium's HeadingPitchRange: heading 0 = +y (north), pitch 0 = horizontal,
@@ -500,7 +672,7 @@ export default {
 
       // For each point, compute screen offsets and depth (relative to centroid)
       // and the range needed so the point sits at the FOV edge.
-      const MARGIN = 1.05
+      const MARGIN = 1.05 * marginScale
       let needed = 0
       for (const v of local) {
         const sx = Cartesian3.dot(v, right)
@@ -522,28 +694,44 @@ export default {
       })
     },
 
+    // Update the persistent hover decoration without destroying entities.
+    // One dot per loaded flight is kept around and toggled via .show.
+    // Mutating properties in place avoids creation/destruction flicker.
     syncHover() {
-      for (const e of this.hoverEntities) this.viewer.entities.remove(e)
-      this.hoverEntities = []
-      if (this.hoverTime == null || !this.flights.length) return
-      // hoverTime is time-of-day (seconds since the chart's shared
-      // midnight). Convert to absolute per flight via track.dayOffset.
-      for (const f of this.flights) {
-        const t  = (this.hoverTime + f.track.dayOffset) | 0
-        const tt = f.track.t
-        if (t < tt[0] || tt[tt.length - 1] < t) continue
-        const c = f.track.coordAt(new Date(t * 1000))
-        this.hoverEntities.push(this.viewer.entities.add({
-          position: Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele),
-          point: {
-            pixelSize:    10,
-            color:        Color.fromCssColorString(f.color),
-            outlineColor: Color.WHITE,
-            outlineWidth: 1,
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
-          },
-        }))
+      if (!this.viewer) return
+      const visit = new Set()
+
+      if (this.hoverTime != null && this.flights.length) {
+        for (const f of this.flights) {
+          const t  = (this.hoverTime + f.track.dayOffset) | 0
+          const tt = f.track.t
+          if (t < tt[0] || tt[tt.length - 1] < t) continue
+          const c = f.track.coordAt(new Date(t * 1000))
+          const pos = Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele)
+
+          // Pilot dot — create or update.
+          let dot = this.hoverDots.get(f.id)
+          if (!dot) {
+            dot = this.viewer.entities.add({
+              point: {
+                pixelSize:    10,
+                color:        Color.fromCssColorString(f.color),
+                outlineColor: Color.WHITE,
+                outlineWidth: 1,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+            })
+            this.hoverDots.set(f.id, dot)
+          }
+          dot.position = pos
+          dot.show     = true
+          visit.add(f.id)
+        }
       }
+
+      // Hide dots whose flight wasn't visited this frame.
+      for (const [id, dot] of this.hoverDots)
+        if (!visit.has(id)) dot.show = false
     },
   },
 }

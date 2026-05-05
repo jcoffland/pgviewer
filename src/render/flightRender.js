@@ -176,13 +176,15 @@ const buildAnalysis = (flight, slices, color, kind) => {
       },
     }))
 
+    // Thermals show only the line (cylinders carry the visual stats);
+    // glides/dives also draw a midpoint marker with a stats label.
+    if (kind == 'thermal') continue
+
     const dt = t.t[b] - t.t[a]
     const dz = c1.ele - c0.ele
     const dp = c0.distanceTo(c1)
     let label
-    if (kind == 'thermal')
-      label = dz.toFixed(0) + 'm at ' + (dz / dt).toFixed(1) + 'm/s'
-    else if (kind == 'glide')
+    if (kind == 'glide')
       label = (dp / 1000).toFixed(1) + 'km at ' +
               (dz < 0 ? (-dp / dz).toFixed(1) : '\u221e') + ':1, ' +
               (3.6 * dp / dt).toFixed(0) + 'km/h'
@@ -209,6 +211,94 @@ const buildAnalysis = (flight, slices, color, kind) => {
         backgroundColor: Color.BLACK.withAlpha(0.6),
       },
     }))
+  }
+  return out
+}
+
+
+// Thermal-segment lines, colored by selection: white for the user's
+// selected thermal in the Thermals panel, black otherwise. Per thermal:
+//   - endpoint dots at the segment entry and exit fixes. Mark where
+//     the thermal-detection algorithm declared start/end.
+//   - center-axis line: thicker polyline through cylinder knot centers,
+//     i.e. the column's true axis (skewed if the thermal advected with
+//     wind during the climb). Clickable; double-click flies to it.
+//   - "T#" label at the segment midpoint.
+// All entities carry `thermalIdx` for the picker; the center-line
+// entity additionally carries `thermalCenterLine = true`.
+const THERMAL_LINE_BLACK     = Color.fromCssColorString('#000000')
+const THERMAL_LINE_WHITE     = Color.WHITE
+const CENTER_LINE_WIDTH      = 5
+const ENDPOINT_DOT_PIXEL_SIZE = 8
+
+const buildThermalLines = (flight, selectedIdx) => {
+  const t = flight.track
+  if (!t.elevationData || !t.thermals) return []
+  const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
+  const R_E     = 6371000
+  const out     = []
+  for (let s = 0; s < t.thermals.length; s++) {
+    const [a, b]  = t.thermals[s]
+    const c0      = t.coord(a)
+    const c1      = t.coord(b)
+    const mid     = c0.halfwayTo(c1)
+    const isSel   = s == selectedIdx
+    const color   = isSel ? THERMAL_LINE_WHITE : THERMAL_LINE_BLACK
+
+    // Endpoint dots at segment entry/exit.
+    for (const c of [c0, c1]) {
+      const dot = new Entity({
+        position: Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele),
+        point: {
+          pixelSize:    ENDPOINT_DOT_PIXEL_SIZE,
+          color,
+          outlineColor: isSel ? Color.BLACK : Color.WHITE,
+          outlineWidth: 1,
+        },
+      })
+      dot.thermalIdx = s
+      out.push(dot)
+    }
+
+    // Center-axis line through cylinder knot centers (thicker, clickable).
+    const knots = buildSegmentKnots(t, a, b, cosLat0, R_E)
+    if (1 < knots.size) {
+      const ks    = [...knots.keys()].sort((p, q) => p - q)
+      const flat  = []
+      const toDeg = 180 / Math.PI
+      for (const k of ks) {
+        const kn = knots.get(k)
+        flat.push(kn.lon * toDeg, kn.lat * toDeg, k * BAND_HEIGHT)
+      }
+      const center = new Entity({
+        polyline: {
+          positions: Cartesian3.fromDegreesArrayHeights(flat),
+          width:    CENTER_LINE_WIDTH,
+          material: color,
+        },
+      })
+      center.thermalIdx        = s
+      center.thermalCenterLine = true   // marker for double-click flyTo
+      out.push(center)
+    }
+
+    // T# label at segment midpoint.
+    const label = new Entity({
+      position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele),
+      label: {
+        text:            `T${s + 1}`,
+        font:            '11px sans-serif',
+        fillColor:       Color.WHITE,
+        outlineColor:    Color.BLACK,
+        outlineWidth:    2,
+        style:           LabelStyle.FILL_AND_OUTLINE,
+        pixelOffset:     new Cartesian2(8, -14),
+        showBackground:  true,
+        backgroundColor: Color.BLACK.withAlpha(0.6),
+      },
+    })
+    label.thermalIdx = s
+    out.push(label)
   }
   return out
 }
@@ -580,12 +670,12 @@ const buildRoute = flight => {
 // visibility request and cached, so a flight that's never selected costs
 // only its track polylines.
 const ENTITY_BUILDERS = {
-  shadowWall: (f, scales) => buildShadowWall(f),
-  thermals:   (f, scales) => buildAnalysis(f, f.track.thermals, THERMAL_COLOR, 'thermal'),
-  glides:     (f, scales) => buildAnalysis(f, f.track.glides,   GLIDE_COLOR,   'glide'),
-  dives:      (f, scales) => buildAnalysis(f, f.track.dives,    DIVE_COLOR,    'dive'),
-  task:       (f, scales) => buildTask(f),
-  route:      (f, scales) => buildRoute(f),
+  shadowWall: (f, scales)         => buildShadowWall(f),
+  thermals:   (f, scales, ctx)    => buildThermalLines(f, ctx ? ctx.selectedThermal : -1),
+  glides:     (f, scales)         => buildAnalysis(f, f.track.glides, GLIDE_COLOR, 'glide'),
+  dives:      (f, scales)         => buildAnalysis(f, f.track.dives,  DIVE_COLOR,  'dive'),
+  task:       (f, scales)         => buildTask(f),
+  route:      (f, scales)         => buildRoute(f),
 }
 
 const PRIMITIVE_BUILDERS = {
@@ -599,6 +689,7 @@ export class FlightLayer {
     this.scales = scales
     this.coloringKey = coloringKey
     this.viewer = null
+    this.selectedThermal = -1   // -1 = none; index of selected thermal segment
 
     this.trackColl = coloringKey == 'hidden'
       ? new PolylineCollection()
@@ -663,10 +754,13 @@ export class FlightLayer {
   }
 
 
-  // Build a group lazily and add to viewer if attached.
+  // Build a group lazily and add to viewer if attached. The third arg
+  // to ENTITY_BUILDERS carries layer state that affects rendering, like
+  // the selected thermal index for line color.
   _ensure(group) {
     if (this.entityGroups[group]) return this.entityGroups[group]
-    const ents = ENTITY_BUILDERS[group](this.flight, this.scales)
+    const ctx = {selectedThermal: this.selectedThermal}
+    const ents = ENTITY_BUILDERS[group](this.flight, this.scales, ctx)
     this.entityGroups[group] = ents
     if (this.viewer) for (const e of ents) this.viewer.entities.add(e)
     return ents
@@ -717,6 +811,21 @@ export class FlightLayer {
   setEntityGroupVisible(group, v) {
     if (!v) return this._release(group)
     for (const e of this._ensure(group)) e.show = true
+  }
+
+
+  // Update the highlighted thermal index. Rebuilds the thermal-line
+  // group so the new selection is white and others go back to black.
+  // Cylinders are unaffected (they're colored by climb strength).
+  setSelectedThermal(idx) {
+    if (this.selectedThermal == idx) return
+    this.selectedThermal = idx
+    const old = this.entityGroups.thermals
+    if (!old) return
+    const wasShown = old.length ? old[0].show : false
+    if (this.viewer) for (const e of old) this.viewer.entities.remove(e)
+    this.entityGroups.thermals = null
+    if (wasShown) this.setEntityGroupVisible('thermals', true)
   }
 
 

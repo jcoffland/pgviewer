@@ -2,20 +2,17 @@
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
 import {currentLang} from '../i18n/index.js'
-import {ChevronUp, ChevronDown} from 'lucide-vue-next'
 
 
 export default {
-  components: {ChevronUp, ChevronDown},
-
   props: {
     flights:    {type: Array, required: true},
     selectedId: {default: null},
-    collapsed:  Boolean,
     hoverTime:  {type: Number, default: null},
+    active:     Boolean,
   },
 
-  emits: ['hover', 'update:collapsed', 'zoom-to-fit'],
+  emits: ['hover', 'zoom-to-fit'],
 
   data() {
     return {plot: null, ro: null}
@@ -95,7 +92,7 @@ export default {
     flights:    'build',
     selectedId: 'build',
     lang:       'build',
-    collapsed(v) {if (!v) this.$nextTick(() => this.build())},
+    active(v)   {if (v) this.$nextTick(() => this.build())},
   },
 
   methods: {
@@ -126,7 +123,7 @@ export default {
 
     build() {
       if (this.plot) {this.plot.destroy(); this.plot = null}
-      if (this.collapsed || !this.flights.length) return
+      if (!this.flights.length) return
 
       const flights      = this.displayFlights
       const isSelected   = this.selectedId != null
@@ -255,39 +252,32 @@ export default {
 
 
 <template lang="pug">
-.altitude-chart(:class='{collapsed}')
-  .header
-    .label {{ $t('Altitude') }}
-    button.icon(
-      :title='collapsed ? $t("Expand") : $t("Collapse")',
-      @click='$emit("update:collapsed", !collapsed)')
-      chevron-up(v-if='collapsed', :size='16')
-      chevron-down(v-else, :size='16')
+.altitude-chart
   .body(@dblclick='$emit("zoom-to-fit")')
     .empty(v-if='!flights.length') {{ $t('No flights loaded') }}
     .hover-table(v-if='selectedFlight')
-      .hover-row
+      .hover-row(:title='"Fix timestamp (UTC)"')
         span.k {{ $t('Time') }}
         span.v {{ hoverStats ? hoverStats.time : '—' }}
-      .hover-row
+      .hover-row(:title='"Altitude above mean sea level"')
         span.k {{ $t('Alt MSL') }}
         span.v {{ hoverStats ? hoverStats.msl : '—' }}
-      .hover-row
+      .hover-row(:title='"Altitude above ground (MSL minus terrain elevation)"')
         span.k {{ $t('Alt AGL') }}
         span.v {{ hoverStats ? hoverStats.agl : '—' }}
-      .hover-row
+      .hover-row(:title='"Terrain elevation under the pilot"')
         span.k {{ $t('Ground') }}
         span.v {{ hoverStats ? hoverStats.ground : '—' }}
-      .hover-row
+      .hover-row(:title='"GPS-derived vertical speed (m/s)"')
         span.k {{ $t('Climb') }}
         span.v {{ hoverStats ? hoverStats.climb : '—' }}
-      .hover-row
+      .hover-row(:title='"Ground speed in km/h"')
         span.k {{ $t('Speed') }}
         span.v {{ hoverStats ? hoverStats.speed : '—' }}
-      .hover-row
+      .hover-row(:title='"Estimated airspeed (ground speed minus wind, km/h)"')
         span.k {{ $t('Air spd') }}
         span.v {{ hoverStats ? hoverStats.airSpeed : '—' }}
-      .hover-row
+      .hover-row(:title='"Estimated wind: speed and meteorological direction (where the wind is coming from)"')
         span.k {{ $t('Wind') }}
         span.v {{ hoverStats ? hoverStats.wind : '—' }}
     .chart-wrap
@@ -299,34 +289,9 @@ export default {
 <style lang="stylus">
 .altitude-chart
   display flex
-  flex-direction column
-  background #181818
-  border-top 1px solid #333
-  flex-shrink 0
-  height 220px
-
-  &.collapsed
-    height 24px
-
-    .body
-      display none
-
-  .header
-    display flex
-    align-items center
-    gap 4px
-    padding 2px 8px
-    background #1f1f1f
-    border-bottom 1px solid #333
-    flex-shrink 0
-    height 24px
-
-    .label
-      font-size 11px
-      text-transform uppercase
-      letter-spacing 0.5px
-      color #888
-      flex 1
+  flex 1
+  min-height 0
+  min-width 0
 
   .body
     flex 1
@@ -352,8 +317,8 @@ export default {
     inset 0
 
   .hover-table
-    width 130px
-    flex-shrink 0
+    flex 0 0 auto
+    width 13em
     border-right 1px solid #333
     background #1a1a1a
     padding 6px 8px
@@ -364,15 +329,14 @@ export default {
 
     .hover-row
       display flex
-      gap 4px
+      gap 12px
       white-space nowrap
 
       .k
         color #888
-        min-width 50px
 
       .v
-        flex 1
+        margin-left auto
         text-align right
         font-variant-numeric tabular-nums
 
@@ -385,20 +349,6 @@ export default {
     color #555
     font-size 12px
     pointer-events none
-
-  button.icon
-    margin-left auto
-    background transparent
-    border 1px solid transparent
-    padding 2px 6px
-    font-size 12px
-    line-height 1
-    color #aaa
-    cursor pointer
-
-    &:hover
-      background #333
-      color #eee
 
   // uPlot dark theme.
   .u-legend

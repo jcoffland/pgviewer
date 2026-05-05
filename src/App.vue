@@ -1,7 +1,8 @@
 <script>
 import {markRaw}      from 'vue'
-import GlobeViewer    from './components/GlobeViewer.vue'
-import AltitudeChart  from './components/AltitudeChart.vue'
+import GlobeViewer, {MAP_PROVIDERS, MAP_PROVIDERS_LIST}
+  from './components/GlobeViewer.vue'
+import BottomPanel    from './components/BottomPanel.vue'
 import TrackControls  from './components/TrackControls.vue'
 import {loadInWorker} from './igc/parsePool.js'
 import {Track}        from './igc/track.js'
@@ -30,7 +31,7 @@ const FLIGHT_COLORS = [
 
 export default {
   components: {
-    GlobeViewer, AltitudeChart, TrackControls,
+    GlobeViewer, BottomPanel, TrackControls,
     Maximize, Minimize, Crosshair, Settings, Info,
   },
 
@@ -39,7 +40,6 @@ export default {
       flights:          [],
       showShadow:       false,
       showWaypoints:    false,
-      showThermals:     false,
       showGlides:       false,
       showDives:        false,
       showRoute:        true,
@@ -60,6 +60,11 @@ export default {
       selectedFlightId: null,
       primaryColoring:  'climb',
       colorings:        COLORINGS,
+      activeBottomTab:  'altitude',  // 'altitude' | 'thermals'
+      selectedThermalIdx: 0,         // index of selected thermal in panel
+      mapType:          this.loadMapPick('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
+      MAP_PROVIDERS,
+      MAP_PROVIDERS_LIST,
       LANGUAGES,
     }
   },
@@ -74,6 +79,12 @@ export default {
   },
 
   computed: {
+    // Thermal layer (lines + cylinders) is on whenever the bottom panel
+    // is showing the Thermals tab. No separate user-facing toggle.
+    showThermals() {
+      return this.activeBottomTab == 'thermals'
+    },
+
     // Flights ordered for display per the user's chosen sort key. The
     // raw `flights` array preserves load order (which determines color
     // assignment); this is only used for child components.
@@ -95,7 +106,25 @@ export default {
     },
   },
 
+  watch: {
+    mapType(v) {this.saveMapPick('pg-viewer-map', v)},
+  },
+
   methods: {
+    // Map-provider id loader: read from localStorage, validate against
+    // the allowed list for the given mode, fall back to a default.
+    loadMapPick(key, fallback, allowed) {
+      try {
+        const v = localStorage.getItem(key)
+        if (v && allowed.indexOf(v) != -1) return v
+      } catch (e) {}
+      return fallback
+    },
+
+    saveMapPick(key, v) {
+      try {localStorage.setItem(key, v)} catch (e) {}
+    },
+
     async addFiles(files) {
       this.parseErrors = []
       // Skip files whose name matches one we've already loaded (or is a
@@ -208,6 +237,44 @@ export default {
 
     zoomToHover() {
       this.$refs.globe?.flyToHover()
+    },
+
+    flyToThermal(range) {
+      const flight = this.flights.find(f => f.id == this.selectedFlightId)
+      if (!flight) return
+      // 3D view shows the column's vertical structure properly; if the
+      // user is in 2D, switch back automatically before flying. The
+      // mode2D watcher in GlobeViewer triggers a flyToAll, so we wait
+      // a tick before issuing our flyToThermal so it wins.
+      const wasIn2D = this.mode2D
+      if (wasIn2D) this.mode2D = false
+      const fly = () => this.$refs.globe?.flyToThermal(
+        flight, [range.a, range.b])
+      if (wasIn2D) this.$nextTick(fly)
+      else fly()
+    },
+
+    onSelectThermal(th) {
+      // Currently a no-op: ThermalsPanel uses v-model:selectedThermalIndex
+      // which already syncs selectedThermalIdx. The select-thermal event
+      // is kept for consumers that may want the full thermal record.
+    },
+
+    onThermalClicked(idx) {
+      // 3D bar/label click → switch to Thermals tab and select.
+      this.activeBottomTab = 'thermals'
+      this.selectedThermalIdx = idx
+    },
+
+    onThermalDoubleClicked(idx) {
+      // 3D center-line double-click → select + fly.
+      this.activeBottomTab = 'thermals'
+      this.selectedThermalIdx = idx
+      const flight = this.flights.find(f => f.id == this.selectedFlightId)
+      if (!flight) return
+      const seg = flight.track.thermals?.[idx]
+      if (!seg) return
+      this.flyToThermal({a: seg[0], b: seg[1]})
     },
 
     onTerrainReady({id, heights}) {
@@ -327,7 +394,11 @@ export default {
         :hover-time='hoverTime',
         :show-empty='!loadingShare',
         :mode2-d='mode2D',
-        @terrain-ready='onTerrainReady')
+        :map-type='mapType',
+        :selected-thermal-idx='selectedThermalIdx',
+        @terrain-ready='onTerrainReady',
+        @thermal-clicked='onThermalClicked',
+        @thermal-double-clicked='onThermalDoubleClicked')
       .viewer-buttons
         .lang-selector
           button.icon(:title='"Language"', @click='langOpen = !langOpen')
@@ -362,14 +433,20 @@ export default {
           @click='aboutOpen = !aboutOpen')
           info(:size='16')
 
-  altitude-chart.chart(
+  bottom-panel.chart(
     :flights='sortedFlights',
     :selected-id='selectedFlightId',
     :collapsed='collapsedChart',
     :hover-time='hoverTime',
+    :active-tab='activeBottomTab',
+    :selected-thermal-index='selectedThermalIdx',
     @update:collapsed='collapsedChart = $event',
+    @update:active-tab='activeBottomTab = $event',
+    @update:selected-thermal-index='selectedThermalIdx = $event',
     @hover='hoverTime = $event',
-    @zoom-to-fit='zoomToHover')
+    @zoom-to-fit='zoomToHover',
+    @fly-to-thermal='flyToThermal',
+    @select-thermal='onSelectThermal')
 
   .modal-overlay(v-if='aboutOpen', @click.self='aboutOpen = false')
     .modal.about-modal
@@ -404,6 +481,12 @@ export default {
             | {{ $t(c.label) }}
 
       section
+        h3 {{ $t('Map') }}
+        select(v-model='mapType')
+          option(v-for='id in MAP_PROVIDERS_LIST', :key='id', :value='id')
+            | {{ MAP_PROVIDERS[id].label }}
+
+      section
         h3 {{ $t('Layers') }}
         .options
           label.option
@@ -415,9 +498,6 @@ export default {
           label.option
             input(type='checkbox', v-model='showWaypoints')
             | {{ $t('Waypoints') }}
-          label.option
-            input(type='checkbox', v-model='showThermals')
-            | {{ $t('Thermals') }}
           label.option
             input(type='checkbox', v-model='showGlides')
             | {{ $t('Glides') }}
