@@ -129,9 +129,12 @@ describe('Track analysis basics', () => {
     expect(track.totalDzPositive).toBe(145)
   })
 
-  it('speed series is non-empty and length n-1', () => {
+  it('derived series have length n', () => {
     const track = new Track(synth({n: 30}))
-    expect(track.speed.length).toBe(track.t.length - 1)
+    expect(track.speed.length   ).toBe(track.t.length)
+    expect(track.climb.length   ).toBe(track.t.length)
+    expect(track.tec.length     ).toBe(track.t.length)
+    expect(track.progress.length).toBe(track.t.length)
   })
 })
 

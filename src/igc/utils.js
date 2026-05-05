@@ -104,6 +104,52 @@ export const incrDouglasPeucker = (x, y, epsilon, maxIndexes = Infinity) => {
 }
 
 
+// 3D Douglas-Peucker keep-mask. lat/lon are radians, ele is meters,
+// epsilon is meters. Endpoints are always kept. Operates on typed-array
+// inputs directly so it can be shared by Coord[]-based and Track-based
+// callers.
+export const computeDecimateMask = (lat, lon, ele, epsilon) => {
+  const n = lat.length
+  const keep = new Uint8Array(n)
+  if (n < 3) {keep.fill(1); return keep}
+  const R       = 6371008.7714
+  const lat0    = lat[0], lon0 = lon[0]
+  const cosLat0 = Math.cos(lat0)
+  const xs = new Float64Array(n)
+  const ys = new Float64Array(n)
+  const zs = new Float64Array(n)
+  for (let i = 0; i < n; i++) {
+    xs[i] = (lon[i] - lon0) * cosLat0 * R
+    ys[i] = (lat[i] - lat0) * R
+    zs[i] = ele[i]
+  }
+  keep[0] = 1
+  keep[n - 1] = 1
+  const eps2 = epsilon * epsilon
+  const stack = [[0, n - 1]]
+  while (stack.length) {
+    const [a, b] = stack.pop()
+    if (b - a < 2) continue
+    const x1 = xs[a], y1 = ys[a], z1 = zs[a]
+    const dx = xs[b] - x1, dy = ys[b] - y1, dz = zs[b] - z1
+    const len2 = dx * dx + dy * dy + dz * dz || 1
+    let maxD = 0, maxI = -1
+    for (let i = a + 1; i < b; i++) {
+      const ex = xs[i] - x1, ey = ys[i] - y1, ez = zs[i] - z1
+      const t = (ex * dx + ey * dy + ez * dz) / len2
+      const px = ex - t * dx, py = ey - t * dy, pz = ez - t * dz
+      const d2 = px * px + py * py + pz * pz
+      if (maxD < d2) {maxD = d2; maxI = i}
+    }
+    if (eps2 < maxD) {
+      keep[maxI] = 1
+      stack.push([a, maxI], [maxI, b])
+    }
+  }
+  return keep
+}
+
+
 // Recursive prominence-based extrema picker.
 // Returns Map of index -> level, where level is the smallest index in
 // epsilons whose threshold the prominence meets.

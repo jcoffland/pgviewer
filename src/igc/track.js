@@ -2,6 +2,7 @@
 
 import {
   runs, runsWhere, condense, findFirstGe, incrDouglasPeucker, Bounds,
+  computeDecimateMask,
 } from './utils.js'
 import {Coord, greatCircleDistance, interpolateLL} from './coord.js'
 
@@ -283,15 +284,18 @@ export class Track {
     }
 
     // Sliding-window speed, climb, total energy compensated climb, progress.
-    this.speed    = new Float32Array(n - 1)
-    this.climb    = new Float32Array(n - 1)
-    this.tec      = new Float32Array(n - 1)
-    this.progress = new Float32Array(n - 1)
+    // Each value is the smoothed signal at fix `i`'s timestamp, computed
+    // over a window of `dt` seconds centered on `t[i]` (truncated at the
+    // edges).
+    this.speed    = new Float32Array(n)
+    this.climb    = new Float32Array(n)
+    this.tec      = new Float32Array(n)
+    this.progress = new Float32Array(n)
     let i0 = 0
     let i1 = 0
-    for (let i = 1; i < n; i++) {
-      const t0 = (ts[i - 1] + ts[i]) / 2 - dt / 2
-      while (ts[i0] <= t0) i0++
+    for (let i = 0; i < n; i++) {
+      const t0 = ts[i] - dt / 2
+      while (i0 < n && ts[i0] <= t0) i0++
 
       let lat0, lon0, ele0, s0
       if (i0 == 0) {
@@ -305,7 +309,7 @@ export class Track {
         s0 = (1 - d) * this.s[i0 - 1] + d * this.s[i0]
       }
 
-      const t1 = t0 + dt
+      const t1 = ts[i] + dt / 2
       while (i1 < n && ts[i1] < t1) i1++
 
       let lat1, lon1, ele1, s1
@@ -320,6 +324,7 @@ export class Track {
         s1 = (1 - d) * this.s[i1 - 1] + d * this.s[i1]
       }
 
+      const window = t1 - t0  // truncated near edges; dt for interior fixes
       const ds  = s1 - s0
       const ds2 = s1 * s1 - s0 * s0
       const dz  = ele1 - ele0
@@ -330,16 +335,17 @@ export class Track {
       else if (ds < dp)    progress = 1
       else                 progress = dp / ds
 
-      this.speed[i - 1]    = 3.6 * ds / dt
-      this.climb[i - 1]    = dz / dt
-      this.tec[i - 1]      = dz / dt + ds2 / (2 * 9.80665)
-      this.progress[i - 1] = progress
+      this.speed[i]    = 3.6 * ds / window
+      this.climb[i]    = dz / window
+      this.tec[i]      = dz / window + ds2 / (2 * 9.80665)
+      this.progress[i] = progress
     }
     this.bounds.speed = new Bounds(this.speed)
     this.bounds.climb = new Bounds(this.climb)
     this.bounds.tec   = new Bounds(this.tec)
 
-    // Per-segment state classification.
+    // Per-interval state classification (length n-1: state[i] describes
+    // the interval between fixes i and i+1).
     const state = new Uint8Array(n - 1)  // default 0 == UNKNOWN
 
     const glide = new Uint8Array(n - 1)
@@ -377,6 +383,70 @@ export class Track {
 
 
 
+
+
+  // 3D Douglas-Peucker decimation, in place. Slices all per-fix typed
+  // arrays by the keep mask and remaps thermal/glide/dive segment
+  // indices. Bounds and scalar aggregates are unchanged: the kept values
+  // span the same numeric range, and totalDzPositive / maxDzPositive
+  // describe the original full-resolution flight.
+  decimate(epsilon) {
+    const n = this.lat.length
+    if (n < 3) return
+    const keep = computeDecimateMask(this.lat, this.lon, this.ele, epsilon)
+
+    // Build old->new index map and count kept entries.
+    const oldToNew = new Int32Array(n).fill(-1)
+    let k = 0
+    for (let i = 0; i < n; i++) if (keep[i]) oldToNew[i] = k++
+    if (k == n) return  // nothing to drop
+
+    const sliceMask = (arr, Ctor) => {
+      const out = new Ctor(k)
+      let j = 0
+      for (let i = 0; i < n; i++) if (keep[i]) out[j++] = arr[i]
+      return out
+    }
+
+    this.lat      = sliceMask(this.lat,      Float64Array)
+    this.lon      = sliceMask(this.lon,      Float64Array)
+    this.ele      = sliceMask(this.ele,      Float32Array)
+    this.t        = sliceMask(this.t,        Float64Array)
+    this.s        = sliceMask(this.s,        Float32Array)
+    this.speed    = sliceMask(this.speed,    Float32Array)
+    this.climb    = sliceMask(this.climb,    Float32Array)
+    this.tec      = sliceMask(this.tec,      Float32Array)
+    this.progress = sliceMask(this.progress, Float32Array)
+
+    // Remap segment endpoints. If a boundary fix was dropped, round
+    // outward to the nearest kept index so the segment still fully
+    // covers the original [a, b] time range.
+    const nearestKeptDown = i => {
+      for (let j = i; 0 <= j; j--) if (oldToNew[j] != -1) return oldToNew[j]
+      return 0
+    }
+    const nearestKeptUp = i => {
+      for (let j = i; j < n; j++) if (oldToNew[j] != -1) return oldToNew[j]
+      return k - 1
+    }
+    const remap = ([a, b]) => [
+      oldToNew[a] != -1 ? oldToNew[a] : nearestKeptDown(a),
+      oldToNew[b] != -1 ? oldToNew[b] : nearestKeptUp(b),
+    ]
+    this.thermals = this.thermals.map(remap)
+    this.glides   = this.glides.map(remap)
+    this.dives    = this.dives.map(remap)
+
+    // Recompute bounds (cheap; unchanged values but length-dependent
+    // tuple updates).
+    this.bounds.ele   = new Bounds(this.ele)
+    this.bounds.t     = new Bounds([this.t[0], this.t[k - 1]])
+    this.bounds.time  = new Bounds([new Date(this.t[0] * 1000),
+                                    new Date(this.t[k - 1] * 1000)])
+    this.bounds.speed = new Bounds(this.speed)
+    this.bounds.climb = new Bounds(this.climb)
+    this.bounds.tec   = new Bounds(this.tec)
+  }
 
 
   // Serialize this Track to a structured-cloneable plain object. Used to

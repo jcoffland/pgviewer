@@ -13,6 +13,7 @@
 import IGCParser from 'igc-parser'
 import {Coord}   from './coord.js'
 import {Track}   from './track.js'
+import {computeDecimateMask} from './utils.js'
 
 
 // Perpendicular tolerance for Douglas-Peucker decimation, in meters.
@@ -43,8 +44,7 @@ export const trackFromParsed = (parsed, filename = null) => {
   const full = fixes.map((f, i) =>
     Coord.deg(f.latitude, f.longitude, elev[i], new Date(f.timestamp)))
 
-  const filtered  = Track._filter(full)
-  const decimated = decimateCoords(filtered, DECIMATE_EPSILON_M)
+  const filtered = Track._filter(full)
 
   const opts = {filename}
   const setIf = (k, v) => {
@@ -65,7 +65,11 @@ export const trackFromParsed = (parsed, filename = null) => {
     opts.declaration = {name: 'Declaration', tps}
   }
 
-  return new Track(decimated, opts)
+  // Build at full resolution so analysis (climb, thermals, etc.) sees
+  // every fix, then decimate the resulting typed arrays for transport.
+  const track = new Track(filtered, opts)
+  track.decimate(DECIMATE_EPSILON_M)
+  return track
 }
 
 
@@ -82,48 +86,21 @@ const fuseAltitudes = fixes => {
 
 // 3D Douglas-Peucker over a Coord[] array. Returns the kept subset (a
 // new array containing the same Coord references). Coordinates projected
-// to a local equirectangular meter frame around the first coord so
-// epsilon is in meters. Vertical included so pure thermal climbs aren't
-// collapsed.
+// 3D Douglas-Peucker decimation of a Coord[]. Thin wrapper over
+// computeDecimateMask. Kept for any external callers / tests that
+// operate on Coord[] directly.
 export const decimateCoords = (coords, epsilon) => {
   const n = coords.length
   if (n < 3) return coords.slice()
-  const R = 6371008.7714
-  const lat0 = coords[0].lat, lon0 = coords[0].lon
-  const cosLat0 = Math.cos(lat0)
-  const xs = new Float64Array(n)
-  const ys = new Float64Array(n)
-  const zs = new Float64Array(n)
+  const lat = new Float64Array(n)
+  const lon = new Float64Array(n)
+  const ele = new Float32Array(n)
   for (let i = 0; i < n; i++) {
-    const c = coords[i]
-    xs[i] = (c.lon - lon0) * cosLat0 * R
-    ys[i] = (c.lat - lat0) * R
-    zs[i] = c.ele
+    lat[i] = coords[i].lat
+    lon[i] = coords[i].lon
+    ele[i] = coords[i].ele
   }
-  const keep = new Uint8Array(n)
-  keep[0] = 1
-  keep[n - 1] = 1
-  const eps2 = epsilon * epsilon
-  const stack = [[0, n - 1]]
-  while (stack.length) {
-    const [a, b] = stack.pop()
-    if (b - a < 2) continue
-    const x1 = xs[a], y1 = ys[a], z1 = zs[a]
-    const dx = xs[b] - x1, dy = ys[b] - y1, dz = zs[b] - z1
-    const len2 = dx * dx + dy * dy + dz * dz || 1
-    let maxD = 0, maxI = -1
-    for (let i = a + 1; i < b; i++) {
-      const ex = xs[i] - x1, ey = ys[i] - y1, ez = zs[i] - z1
-      const t = (ex * dx + ey * dy + ez * dz) / len2
-      const px = ex - t * dx, py = ey - t * dy, pz = ez - t * dz
-      const d2 = px * px + py * py + pz * pz
-      if (maxD < d2) {maxD = d2; maxI = i}
-    }
-    if (eps2 < maxD) {
-      keep[maxI] = 1
-      stack.push([a, maxI], [maxI, b])
-    }
-  }
+  const keep = computeDecimateMask(lat, lon, ele, epsilon)
   const out = []
   for (let i = 0; i < n; i++) if (keep[i]) out.push(coords[i])
   return out
