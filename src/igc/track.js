@@ -417,6 +417,10 @@ export class Track {
     this.climb    = sliceMask(this.climb,    Float32Array)
     this.tec      = sliceMask(this.tec,      Float32Array)
     this.progress = sliceMask(this.progress, Float32Array)
+    if (this.windX)    this.windX    = sliceMask(this.windX,    Float32Array)
+    if (this.windY)    this.windY    = sliceMask(this.windY,    Float32Array)
+    if (this.windVar)  this.windVar  = sliceMask(this.windVar,  Float32Array)
+    if (this.airSpeed) this.airSpeed = sliceMask(this.airSpeed, Float32Array)
 
     // Remap segment endpoints. If a boundary fix was dropped, round
     // outward to the nearest kept index so the segment still fully
@@ -472,6 +476,8 @@ export class Track {
       totalDzPositive: this.totalDzPositive,
       maxDzPositive:   this.maxDzPositive,
       speed: this.speed, climb: this.climb, tec: this.tec, progress: this.progress,
+      windX: this.windX, windY: this.windY,
+      windVar: this.windVar, airSpeed: this.airSpeed,
       thermals: this.thermals, glides: this.glides, dives: this.dives,
     }
   }
@@ -499,6 +505,10 @@ export class Track {
     track.climb    = p.climb
     track.tec      = p.tec
     track.progress = p.progress
+    track.windX    = p.windX    || null
+    track.windY    = p.windY    || null
+    track.windVar  = p.windVar  || null
+    track.airSpeed = p.airSpeed || null
     track.thermals = p.thermals
     track.glides   = p.glides
     track.dives    = p.dives

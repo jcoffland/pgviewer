@@ -55,13 +55,19 @@ export default {
       const climb = f.track.climb[Math.min(i, f.track.climb.length - 1)]
       const sp    = f.avgSpeeds ? f.avgSpeeds[i] : NaN
       const okT   = Number.isFinite(terr)
+      const wx    = f.track.windX    ? f.track.windX[i]    : NaN
+      const wy    = f.track.windY    ? f.track.windY[i]    : NaN
+      const aSpd  = f.track.airSpeed ? f.track.airSpeed[i] : NaN
+      const okW   = Number.isFinite(wx) && Number.isFinite(wy)
       return {
-        time:   this.timeStr(t[i]) + ' UTC',
-        msl:    `${Math.round(ele)} m`,
-        agl:    okT ? `${Math.round(ele - terr)} m` : '—',
-        ground: okT ? `${Math.round(terr)} m`       : '—',
-        climb:  climb == null ? '—' : `${climb.toFixed(1)} m/s`,
-        speed:  Number.isFinite(sp) ? `${sp.toFixed(1)} km/h` : '—',
+        time:     this.timeStr(t[i]) + ' UTC',
+        msl:      `${Math.round(ele)} m`,
+        agl:      okT ? `${Math.round(ele - terr)} m` : '—',
+        ground:   okT ? `${Math.round(terr)} m`       : '—',
+        climb:    climb == null ? '—' : `${climb.toFixed(1)} m/s`,
+        speed:    Number.isFinite(sp) ? `${sp.toFixed(1)} km/h` : '—',
+        wind:     okW ? `${Math.hypot(wx, wy).toFixed(1)} m/s @ ${this.windDir(wx, wy)}` : '—',
+        airSpeed: Number.isFinite(aSpd) ? `${(aSpd * 3.6).toFixed(1)} km/h` : '—',
       }
     },
   },
@@ -90,6 +96,13 @@ export default {
       const hh = String(d.getUTCHours()).padStart(2, '0')
       const mm = String(d.getUTCMinutes()).padStart(2, '0')
       return `${hh}:${mm}`
+    },
+
+    // Format wind vector (east, north components in m/s) as the
+    // meteorological "from" direction in degrees east of north.
+    windDir(wx, wy) {
+      const fromDeg = (Math.atan2(-wx, -wy) * 180 / Math.PI + 360) % 360
+      return `${Math.round(fromDeg)}°`
     },
 
     // Binary search: index of t-array entry closest to target.
@@ -263,6 +276,12 @@ export default {
       .hover-row
         span.k {{ $t('Speed') }}
         span.v {{ hoverStats ? hoverStats.speed : '—' }}
+      .hover-row
+        span.k {{ $t('Air spd') }}
+        span.v {{ hoverStats ? hoverStats.airSpeed : '—' }}
+      .hover-row
+        span.k {{ $t('Wind') }}
+        span.v {{ hoverStats ? hoverStats.wind : '—' }}
     .chart-wrap
       .container(ref='container')
       .hover-line(v-if='hoverX != null', :style='{left: hoverX + "px"}')
