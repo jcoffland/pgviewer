@@ -7,8 +7,11 @@
 // rebuilds the track sub-layer when the coloring choice changes.
 
 import {
-  BoundingSphere, Cartesian2, Cartesian3, Color, Entity,
-  HorizontalOrigin, LabelStyle, Material, PolylineCollection, VerticalOrigin,
+  BoundingSphere, Cartesian2, Cartesian3, Color,
+  ColorGeometryInstanceAttribute, ComponentDatatype, Entity, Geometry,
+  GeometryAttribute, GeometryInstance, HorizontalOrigin, LabelStyle,
+  Material, PerInstanceColorAppearance, PolylineCollection, Primitive,
+  PrimitiveType, Transforms, VerticalOrigin,
 } from 'cesium'
 import {
   Bounds, Scale, ZeroCenteredScale,
@@ -283,6 +286,187 @@ const buildTask = flight => {
 }
 
 
+// Per-segment thermal core cylinders. For each thermal segment, compute
+// weighted-mean (lon, lat, r, W) at altitude knots ele = k*BAND_HEIGHT
+// using fixes within +/- BAND_HEIGHT/2 of the knot, weighting by
+// 1/coreVar so high-confidence fixes dominate. Each band is the true
+// oblique cylinder bridging consecutive knots: bottom and top centers
+// at knot[k] and knot[k+1], horizontal circular cross-sections of
+// radius r0/r1, parallelogram side walls. One Primitive per segment
+// with one GeometryInstance per band, colored from the band's mean W
+// through the climb palette.
+//
+// Drawn alongside the existing red thermal-segment lines under the
+// same showThermals toggle; see TOGGLE_MAP in GlobeViewer.
+const BAND_HEIGHT       = 50            // meters per band
+const CYLINDER_ALPHA    = 0.35
+const N_SIDES           = 24
+const MIN_KNOT_FIXES    = 2
+
+
+// Build oblique-cylinder side-wall geometry between two centers in ECEF.
+// Cross-sections are horizontal circles in each center's local east-north
+// tangent plane (so side walls are parallelogram-facetted, not the more
+// general elliptical-cross-section oblique cylinder). Smooth normals.
+const obliqueCylinderGeometry = (c0, c1, r0, r1) => {
+  const m0 = Transforms.eastNorthUpToFixedFrame(c0)
+  const m1 = Transforms.eastNorthUpToFixedFrame(c1)
+  const e0x = m0[0], e0y = m0[1], e0z = m0[2]
+  const n0x = m0[4], n0y = m0[5], n0z = m0[6]
+  const e1x = m1[0], e1y = m1[1], e1z = m1[2]
+  const n1x = m1[4], n1y = m1[5], n1z = m1[6]
+  const N    = N_SIDES
+  const pos  = new Float64Array(N * 6)         // 2N vertices, xyz each
+  const norm = new Float32Array(N * 6)
+  for (let i = 0; i < N; i++) {
+    const th = 2 * Math.PI * i / N
+    const c  = Math.cos(th), s = Math.sin(th)
+    // bottom ring
+    const bo = i * 3
+    pos[bo    ] = c0.x + r0 * (c * e0x + s * n0x)
+    pos[bo + 1] = c0.y + r0 * (c * e0y + s * n0y)
+    pos[bo + 2] = c0.z + r0 * (c * e0z + s * n0z)
+    norm[bo    ] = c * e0x + s * n0x
+    norm[bo + 1] = c * e0y + s * n0y
+    norm[bo + 2] = c * e0z + s * n0z
+    // top ring
+    const to = (N + i) * 3
+    pos[to    ] = c1.x + r1 * (c * e1x + s * n1x)
+    pos[to + 1] = c1.y + r1 * (c * e1y + s * n1y)
+    pos[to + 2] = c1.z + r1 * (c * e1z + s * n1z)
+    norm[to    ] = c * e1x + s * n1x
+    norm[to + 1] = c * e1y + s * n1y
+    norm[to + 2] = c * e1z + s * n1z
+  }
+  const idx = new Uint16Array(N * 6)           // 2N triangles, 3 indices each
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N
+    const o = i * 6
+    idx[o    ] = i        ; idx[o + 1] = j        ; idx[o + 2] = N + j
+    idx[o + 3] = i        ; idx[o + 4] = N + j    ; idx[o + 5] = N + i
+  }
+  return new Geometry({
+    attributes: {
+      position: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.DOUBLE,
+        componentsPerAttribute: 3,
+        values: pos,
+      }),
+      normal: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 3,
+        values: norm,
+      }),
+    },
+    indices:        idx,
+    primitiveType:  PrimitiveType.TRIANGLES,
+    boundingSphere: BoundingSphere.fromVertices(pos),
+  })
+}
+
+
+// Walk fixes in [a, b], accumulate weighted means at altitude knots.
+// Returns sorted Map(k -> {lon, lat, r, W}) where k = knot index.
+const buildSegmentKnots = (track, a, b, cosLat0, R_E) => {
+  const knots = new Map()    // k -> sums
+  for (let i = a; i <= b; i++) {
+    const cx = track.coreX[i], cy = track.coreY[i]
+    const r  = track.coreRadius[i], w = track.coreStrength[i]
+    const v  = track.coreVar[i],    e = track.ele[i]
+    if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue
+    if (!Number.isFinite(r)  || !Number.isFinite(w))  continue
+    if (!Number.isFinite(v)  || v <= 0)               continue
+    const wt = 1 / v
+    // Knots at e = k*BAND_HEIGHT.  Each fix contributes to the nearest
+    // two knots (bracketing) so the boundary between bands aligns
+    // exactly: the top of band k uses the same knot as the bottom of
+    // band k+1, no stair-step. Fix at exact knot altitude contributes
+    // to that knot only.
+    const ks = Math.floor(e / BAND_HEIGHT)
+    for (const k of [ks, ks + 1]) {
+      const dh = Math.abs(e - k * BAND_HEIGHT)
+      if (BAND_HEIGHT / 2 < dh) continue
+      const coreLon = track.lon[i] + cx / (R_E * cosLat0)
+      const coreLat = track.lat[i] + cy / R_E
+      let knot = knots.get(k)
+      if (!knot) {
+        knot = {sumLon: 0, sumLat: 0, sumR: 0, sumW: 0, sumWt: 0, n: 0}
+        knots.set(k, knot)
+      }
+      knot.sumLon += wt * coreLon
+      knot.sumLat += wt * coreLat
+      knot.sumR   += wt * r
+      knot.sumW   += wt * w
+      knot.sumWt  += wt
+      knot.n++
+    }
+  }
+  // Reduce sums to means and drop sparse knots.
+  const out = new Map()
+  for (const [k, knot] of knots) {
+    if (knot.n < MIN_KNOT_FIXES) continue
+    out.set(k, {
+      lon: knot.sumLon / knot.sumWt,
+      lat: knot.sumLat / knot.sumWt,
+      r:   knot.sumR   / knot.sumWt,
+      W:   knot.sumW   / knot.sumWt,
+    })
+  }
+  return out
+}
+
+
+// Returns Primitive[] (one per thermal segment) of true oblique cylinder
+// meshes per BAND_HEIGHT band, colored by the band's mean coreStrength.
+const buildThermalCylinders = (flight, scales) => {
+  const t = flight.track
+  if (!t.coreX || !t.thermals || !t.thermals.length) return []
+  const climbScale = scales && scales.climb
+  if (!climbScale) return []
+  const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
+  const R_E     = 6371000
+  const out     = []
+
+  for (const [a, b] of t.thermals) {
+    const knots = buildSegmentKnots(t, a, b, cosLat0, R_E)
+    if (knots.size < 2) continue
+    const ks = [...knots.keys()].sort((p, q) => p - q)
+    const instances = []
+    for (let i = 0; i < ks.length - 1; i++) {
+      const ka = ks[i], kb = ks[i + 1]
+      if (kb != ka + 1) continue                // gap, no band
+      const a0 = knots.get(ka), a1 = knots.get(kb)
+      const c0 = Cartesian3.fromDegrees(
+        a0.lon * 180 / Math.PI, a0.lat * 180 / Math.PI, ka * BAND_HEIGHT)
+      const c1 = Cartesian3.fromDegrees(
+        a1.lon * 180 / Math.PI, a1.lat * 180 / Math.PI, kb * BAND_HEIGHT)
+      const geom = obliqueCylinderGeometry(c0, c1, a0.r, a1.r)
+      const W    = 0.5 * (a0.W + a1.W)
+      const rgba = climbScale.color(W)
+      instances.push(new GeometryInstance({
+        geometry:   geom,
+        attributes: {
+          color: ColorGeometryInstanceAttribute.fromColor(
+            new Color(rgba[0], rgba[1], rgba[2], CYLINDER_ALPHA)),
+        },
+      }))
+    }
+    if (!instances.length) continue
+    out.push(new Primitive({
+      geometryInstances: instances,
+      appearance:        new PerInstanceColorAppearance({
+        translucent:    true,
+        flat:           false,
+        closed:         false,
+      }),
+      asynchronous:      false,
+    }))
+  }
+  return out
+}
+
+
+
 // Shadow wall: one entity holding the vertical wall geometry. When the
 // flight has terrainHeights sampled, the wall's bottom follows the
 // terrain. Without it, Cesium clamps to the ellipsoid surface.
@@ -404,6 +588,10 @@ const ENTITY_BUILDERS = {
   route:      (f, scales) => buildRoute(f),
 }
 
+const PRIMITIVE_BUILDERS = {
+  thermalCylinders: (f, scales) => buildThermalCylinders(f, scales),
+}
+
 
 export class FlightLayer {
   constructor(flight, scales, coloringKey) {
@@ -421,6 +609,9 @@ export class FlightLayer {
       shadowWall: null, thermals: null, glides: null, dives: null,
       task: null, route: null,
     }
+    this.primitiveGroups = {
+      thermalCylinders: null,
+    }
   }
 
 
@@ -430,6 +621,8 @@ export class FlightLayer {
     viewer.scene.primitives.add(this.trackColl)
     for (const ents of Object.values(this.entityGroups))
       if (ents) for (const e of ents) viewer.entities.add(e)
+    for (const prims of Object.values(this.primitiveGroups))
+      if (prims) for (const p of prims) viewer.scene.primitives.add(p)
   }
 
 
@@ -438,6 +631,8 @@ export class FlightLayer {
     viewer.scene.primitives.remove(this.trackColl)
     for (const ents of Object.values(this.entityGroups))
       if (ents) for (const e of ents) viewer.entities.remove(e)
+    for (const prims of Object.values(this.primitiveGroups))
+      if (prims) for (const p of prims) viewer.scene.primitives.remove(p)
     this.viewer = null
   }
 
@@ -488,6 +683,26 @@ export class FlightLayer {
   }
 
 
+  // Mirror of _ensure for Primitive groups (custom Cesium geometry like
+  // the oblique thermal cylinders, which live on viewer.scene.primitives
+  // rather than viewer.entities).
+  _ensurePrim(group) {
+    if (this.primitiveGroups[group]) return this.primitiveGroups[group]
+    const prims = PRIMITIVE_BUILDERS[group](this.flight, this.scales)
+    this.primitiveGroups[group] = prims
+    if (this.viewer) for (const p of prims) this.viewer.scene.primitives.add(p)
+    return prims
+  }
+
+
+  _releasePrim(group) {
+    const prims = this.primitiveGroups[group]
+    if (!prims) return
+    if (this.viewer) for (const p of prims) this.viewer.scene.primitives.remove(p)
+    this.primitiveGroups[group] = null
+  }
+
+
   setTrackVisible(v) {
     this.trackColl.show = v
   }
@@ -502,6 +717,12 @@ export class FlightLayer {
   setEntityGroupVisible(group, v) {
     if (!v) return this._release(group)
     for (const e of this._ensure(group)) e.show = true
+  }
+
+
+  setPrimitiveGroupVisible(group, v) {
+    if (!v) return this._releasePrim(group)
+    for (const p of this._ensurePrim(group)) p.show = true
   }
 
 

@@ -15,6 +15,7 @@ import {Coord}   from './coord.js'
 import {Track}   from './track.js'
 import {computeDecimateMask} from './utils.js'
 import {estimateWind} from './windModel.js'
+import {estimateCore} from './coreModel.js'
 
 
 // Perpendicular tolerance for Douglas-Peucker decimation, in meters.
@@ -70,6 +71,7 @@ export const trackFromParsed = (parsed, filename = null) => {
   // every fix, then decimate the resulting typed arrays for transport.
   const track = new Track(filtered, opts)
   estimateWind(track)
+  estimateCore(track)
   track.decimate(DECIMATE_EPSILON_M)
   return track
 }

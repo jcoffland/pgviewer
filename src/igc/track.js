@@ -417,10 +417,16 @@ export class Track {
     this.climb    = sliceMask(this.climb,    Float32Array)
     this.tec      = sliceMask(this.tec,      Float32Array)
     this.progress = sliceMask(this.progress, Float32Array)
-    if (this.windX)    this.windX    = sliceMask(this.windX,    Float32Array)
-    if (this.windY)    this.windY    = sliceMask(this.windY,    Float32Array)
-    if (this.windVar)  this.windVar  = sliceMask(this.windVar,  Float32Array)
-    if (this.airSpeed) this.airSpeed = sliceMask(this.airSpeed, Float32Array)
+    if (this.windX)        this.windX        = sliceMask(this.windX,        Float32Array)
+    if (this.windY)        this.windY        = sliceMask(this.windY,        Float32Array)
+    if (this.windVar)      this.windVar      = sliceMask(this.windVar,      Float32Array)
+    if (this.airSpeed)     this.airSpeed     = sliceMask(this.airSpeed,     Float32Array)
+    if (this.coreX)        this.coreX        = sliceMask(this.coreX,        Float32Array)
+    if (this.coreY)        this.coreY        = sliceMask(this.coreY,        Float32Array)
+    if (this.coreStrength) this.coreStrength = sliceMask(this.coreStrength, Float32Array)
+    if (this.coreRadius)   this.coreRadius   = sliceMask(this.coreRadius,   Float32Array)
+    if (this.coreVar)      this.coreVar      = sliceMask(this.coreVar,      Float32Array)
+    if (this.coreResid)    this.coreResid    = sliceMask(this.coreResid,    Float32Array)
 
     // Remap segment endpoints. If a boundary fix was dropped, round
     // outward to the nearest kept index so the segment still fully
@@ -478,6 +484,10 @@ export class Track {
       speed: this.speed, climb: this.climb, tec: this.tec, progress: this.progress,
       windX: this.windX, windY: this.windY,
       windVar: this.windVar, airSpeed: this.airSpeed,
+      coreX: this.coreX, coreY: this.coreY,
+      coreStrength: this.coreStrength, coreRadius: this.coreRadius,
+      coreVar: this.coreVar,
+      coreResid: this.coreResid,
       thermals: this.thermals, glides: this.glides, dives: this.dives,
     }
   }
@@ -509,6 +519,12 @@ export class Track {
     track.windY    = p.windY    || null
     track.windVar  = p.windVar  || null
     track.airSpeed = p.airSpeed || null
+    track.coreX        = p.coreX        || null
+    track.coreY        = p.coreY        || null
+    track.coreStrength = p.coreStrength || null
+    track.coreRadius   = p.coreRadius   || null
+    track.coreVar      = p.coreVar      || null
+    track.coreResid    = p.coreResid    || null
     track.thermals = p.thermals
     track.glides   = p.glides
     track.dives    = p.dives

@@ -25,7 +25,9 @@ const TA_CTOR = {[TYPE_F64]: Float64Array, [TYPE_F32]: Float32Array}
 
 const TRACK_F64 = ['lat', 'lon', 't']
 const TRACK_F32 = ['ele', 's', 'speed', 'climb', 'tec', 'progress',
-                   'windX', 'windY', 'windVar', 'airSpeed']
+                   'windX', 'windY', 'windVar', 'airSpeed',
+                   'coreX', 'coreY', 'coreStrength', 'coreRadius', 'coreVar',
+                   'coreResid']
 
 
 // flights: [flight, ...] where each flight has track + avgSpeeds + score.

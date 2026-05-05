@@ -59,6 +59,11 @@ export default {
       const wy    = f.track.windY    ? f.track.windY[i]    : NaN
       const aSpd  = f.track.airSpeed ? f.track.airSpeed[i] : NaN
       const okW   = Number.isFinite(wx) && Number.isFinite(wy)
+      const cx    = f.track.coreX        ? f.track.coreX[i]        : NaN
+      const cy    = f.track.coreY        ? f.track.coreY[i]        : NaN
+      const cW    = f.track.coreStrength ? f.track.coreStrength[i] : NaN
+      const cR    = f.track.coreRadius   ? f.track.coreRadius[i]   : NaN
+      const okC   = Number.isFinite(cx) && Number.isFinite(cy)
       return {
         time:     this.timeStr(t[i]) + ' UTC',
         msl:      `${Math.round(ele)} m`,
@@ -68,6 +73,9 @@ export default {
         speed:    Number.isFinite(sp) ? `${sp.toFixed(1)} km/h` : '—',
         wind:     okW ? `${Math.hypot(wx, wy).toFixed(1)} m/s @ ${this.windDir(wx, wy)}` : '—',
         airSpeed: Number.isFinite(aSpd) ? `${(aSpd * 3.6).toFixed(1)} km/h` : '—',
+        core:     okC ? `${Math.round(Math.hypot(cx, cy))} m @ ${this.windDir(-cx, -cy)}` : '—',
+        coreW:    Number.isFinite(cW) ? `${cW.toFixed(1)} m/s` : '—',
+        coreR:    Number.isFinite(cR) ? `${Math.round(cR)} m` : '—',
       }
     },
   },

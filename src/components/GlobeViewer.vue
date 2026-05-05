@@ -23,6 +23,12 @@ const TOGGLE_MAP = {
   showRoute:     'route',
 }
 
+// UI flag → primitive-group name. Primitive groups are custom Cesium
+// geometries (e.g. the oblique thermal cylinders) rather than entities.
+const PRIM_TOGGLE_MAP = {
+  showThermals: 'thermalCylinders',
+}
+
 
 export default {
   props: {
@@ -342,6 +348,8 @@ export default {
         layer.setShadowVisible(isSelected && this.showShadow && !this.mode2D)
         for (const [flag, group] of Object.entries(TOGGLE_MAP))
           layer.setEntityGroupVisible(group, isSelected && this[flag])
+        for (const [flag, group] of Object.entries(PRIM_TOGGLE_MAP))
+          layer.setPrimitiveGroupVisible(group, isSelected && this[flag])
       }
     },
 
