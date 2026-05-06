@@ -89,11 +89,13 @@ export default {
 
   mounted() {
     document.addEventListener('fullscreenchange', this.onFullscreenChange)
+    document.addEventListener('keydown', this.onKeydown)
     this.loadFromHash()
   },
 
   beforeUnmount() {
     document.removeEventListener('fullscreenchange', this.onFullscreenChange)
+    document.removeEventListener('keydown', this.onKeydown)
   },
 
   computed: {
@@ -273,11 +275,11 @@ export default {
     // Fly to a thermal segment of the selected flight. Triggered from
     // _flyToItem when kind == 'thermal'. Uses GlobeViewer's
     // thermal-aware framing (cylinder bbox).
-    flyToThermal(range) {
+    flyToThermal(range, idx = -1) {
       const flight = this.flights.find(f => f.id == this.selectedFlightId)
       if (!flight) return
       this._flyAfter2D(() => this.$refs.globe?.flyToThermal(
-        flight, [range.a, range.b]))
+        flight, [range.a, range.b], idx))
     },
 
     // Map a layer kind to the bottom-panel tab and the per-kind flyTo.
@@ -300,6 +302,66 @@ export default {
       this._flyToItem(kind, idx)
     },
 
+    // Unified, time-ordered list of metric items for the selected
+    // flight: thermals + glides + dives sorted by start fix index.
+    // Returns [{kind, idx}, ...]; mirrors MetricsPanel's `rows`.
+    _metricRows() {
+      const flight = this.flights.find(f => f.id == this.selectedFlightId)
+      if (!flight) return []
+      const t   = flight.track
+      const out = []
+      const ths = t.thermals || []
+      for (let i = 0; i < ths.length; i++)
+        out.push({kind: 'thermal', idx: i, a: ths[i][0]})
+      const gs = t.glides || []
+      for (let i = 0; i < gs.length; i++)
+        out.push({kind: 'glide', idx: i, a: gs[i][0]})
+      const ds = t.dives || []
+      for (let i = 0; i < ds.length; i++)
+        out.push({kind: 'dive', idx: i, a: ds[i][0]})
+      out.sort((p, q) => p.a - q.a)
+      return out
+    },
+
+    // Move metric selection by `delta` (±1) in unified-list order
+    // and fly to the new item. Activates the Metrics tab if it
+    // wasn't already.
+    _stepMetric(delta) {
+      const rows = this._metricRows()
+      if (!rows.length) return
+      const cur = this.selected.metricKind || 'thermal'
+      const i   = rows.findIndex(r => r.kind == cur && r.idx == this.selected[cur])
+      const cur0 = i < 0 ? 0 : i
+      const n    = rows.length
+      const next = rows[((cur0 + delta) % n + n) % n]
+      if (!next) return
+      this.activeBottomTab    = 'metrics'
+      this.selected[next.kind] = next.idx
+      this.selected.metricKind = next.kind
+      this._flyToItem(next.kind, next.idx)
+    },
+
+    onKeydown(e) {
+      if (this.activeBottomTab != 'metrics') return
+      const tag = e.target && e.target.tagName
+      if (tag == 'INPUT' || tag == 'TEXTAREA' || tag == 'SELECT') return
+      if (e.target && e.target.isContentEditable) return
+      const ARROW_ORBIT_RAD = 15 * Math.PI / 180
+      if (e.key == 'ArrowLeft') {
+        this.$refs.globe?.orbitBy(ARROW_ORBIT_RAD)
+        e.preventDefault()
+      } else if (e.key == 'ArrowRight') {
+        this.$refs.globe?.orbitBy(-ARROW_ORBIT_RAD)
+        e.preventDefault()
+      } else if (e.key == 'ArrowUp') {
+        this._stepMetric(1)
+        e.preventDefault()
+      } else if (e.key == 'ArrowDown') {
+        this._stepMetric(-1)
+        e.preventDefault()
+      }
+    },
+
     _flyToItem(kind, idx) {
       const flight = this.flights.find(f => f.id == this.selectedFlightId)
       if (!flight) return
@@ -310,7 +372,7 @@ export default {
       const eleHint = t.ele && t.ele.length ? t.ele[0] : 0
       if (kind == 'thermal') {
         const seg = t.thermals?.[idx]
-        if (seg) this.flyToThermal({a: seg[0], b: seg[1]})
+        if (seg) this.flyToThermal({a: seg[0], b: seg[1]}, idx)
       } else if (kind == 'glide' || kind == 'dive') {
         const seg = (kind == 'glide' ? t.glides : t.dives)?.[idx]
         if (!seg) return

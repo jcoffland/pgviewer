@@ -14,6 +14,12 @@ import {aggregateBounds, buildScale, FlightLayer} from '../render/flightRender.j
 // ground-level perspective showing terrain relief.
 const CAMERA_PITCH = -CesiumMath.toRadians(45)
 
+// Pitch used when framing an individual metric (thermal / glide / dive).
+// 0 = horizontal — looking straight at the item from a level camera so
+// the column tilt of a thermal and the slope of a glide / dive read in
+// profile rather than from above.
+const METRIC_PITCH = 0
+
 
 // UI flag → entity-group name on the FlightLayer.
 const TOGGLE_MAP = {
@@ -475,9 +481,45 @@ export default {
       // fit is conservative; shrinking the input sphere tightens the
       // resulting framing.
       const tight = new BoundingSphere(sphere.center, sphere.radius * 0.85)
+      this._orbitCenter = Cartesian3.clone(sphere.center)
       this.viewer.camera.flyToBoundingSphere(tight, {
         duration: 1.0,
         offset:   new HeadingPitchRange(heading, pitch, 0),
+      })
+    },
+
+    // Orbit the camera around the last flown-to target by deltaHeading
+    // radians. Heading increases clockwise viewed from above (Cesium
+    // convention: 0 = north, +90 = east). Used by Metrics-tab arrow
+    // keys so the pilot can inspect a thermal / glide / dive from
+    // every angle without taking over manual navigation.
+    orbitBy(deltaHeading) {
+      if (!this._orbitCenter || !this.viewer) return
+      const cam    = this.viewer.camera
+      const center = this._orbitCenter
+      // Express camera position in ENU at the orbit center.
+      const enu       = Transforms.eastNorthUpToFixedFrame(center)
+      const ecefToEnu = Matrix4.inverse(enu, new Matrix4())
+      const local     = Matrix4.multiplyByPoint(
+        ecefToEnu, cam.positionWC, new Cartesian3())
+      // Rotate around local +Z (up) by deltaHeading. Note the sign:
+      // a positive Cesium heading delta should move the camera
+      // clockwise viewed from above, which means the camera's local
+      // (e, n) rotates by -delta in standard math convention.
+      const c = Math.cos(-deltaHeading), s = Math.sin(-deltaHeading)
+      const rotated = new Cartesian3(
+        c * local.x - s * local.y,
+        s * local.x + c * local.y,
+        local.z)
+      const newPos = Matrix4.multiplyByPoint(enu, rotated, new Cartesian3())
+      // Recover heading/pitch from the new view direction (camera→center).
+      const dir   = Cartesian3.negate(rotated, new Cartesian3())
+      const horiz = Math.hypot(dir.x, dir.y)
+      const heading = Math.atan2(dir.x, dir.y)
+      const pitch   = Math.atan2(dir.z, horiz)
+      cam.setView({
+        destination: newPos,
+        orientation: {heading, pitch, roll: 0},
       })
     },
 
@@ -601,13 +643,56 @@ export default {
     },
 
 
+    // {center, radius} bounding spheres for each thermal in the
+    // flight, optionally excluding one by index. Used as obstacles for
+    // the camera-position search so the camera doesn't end up inside
+    // another thermal column.
+    _thermalObstacles(flight, exceptIdx) {
+      const t = flight.track
+      const out = []
+      if (!t.thermals) return out
+      const off  = t.geoidOffset || 0
+      const toDeg = 180 / Math.PI
+      for (let s = 0; s < t.thermals.length; s++) {
+        if (s == exceptIdx) continue
+        const [a, b] = t.thermals[s]
+        const pts = []
+        // 4 horizontal corners at min/max altitude — enough to enclose
+        // the cylinder loosely, cheap to compute.
+        let lonMin = Infinity, lonMax = -Infinity
+        let latMin = Infinity, latMax = -Infinity
+        let eleMin = Infinity, eleMax = -Infinity
+        let any = false
+        for (let i = a; i <= b; i++) {
+          const lo = t.lon[i], la = t.lat[i], el = t.ele[i]
+          if (lo < lonMin) lonMin = lo
+          if (lonMax < lo) lonMax = lo
+          if (la < latMin) latMin = la
+          if (latMax < la) latMax = la
+          if (el < eleMin) eleMin = el
+          if (eleMax < el) eleMax = el
+          any = true
+        }
+        if (!any) continue
+        for (const lo of [lonMin, lonMax])
+          for (const la of [latMin, latMax])
+            for (const el of [eleMin, eleMax])
+              pts.push(Cartesian3.fromDegrees(lo * toDeg, la * toDeg, el + off))
+        const sphere = BoundingSphere.fromPoints(pts)
+        out.push({center: sphere.center, radius: sphere.radius})
+      }
+      return out
+    },
+
     // Fit a thermal segment [a, b] of the given flight in the camera
     // view. Sampled points: pilot fixes inside the segment plus the 8
     // corners of the thermal cylinders' lat/lon/ele bounding box, so
     // the column's full footprint is framed (not just the pilot
     // track, which can sit off-center within the cylinders). Side-on
     // view (pitch 0°) and extra margin so the camera pulls back.
-    flyToThermal(flight, range) {
+    // Heading is chosen by flyToPoints' obstacle search to avoid
+    // putting the camera inside terrain or another thermal column.
+    flyToThermal(flight, range, idx = -1) {
       if (!flight || !range) return
       const [a, b] = range
       const t = flight.track
@@ -647,17 +732,20 @@ export default {
               points.push(Cartesian3.fromDegrees(
                 lo * toDeg, la * toDeg, el + off))
       }
-      this.flyToPoints(points, 0, 1.6)
+      const obstacles = this._thermalObstacles(flight, idx)
+      this.flyToPoints(points, METRIC_PITCH, 1.6, obstacles)
     },
 
 
     // Fit a generic fix range [a, b] (glide / dive segment). No
     // cylinder augmentation; just frame the pilot track with a small
-    // extra margin so the line isn't clipped at the edges.
+    // extra margin so the line isn't clipped at the edges. All
+    // thermals are obstacles since none of them are the target.
     flyToFixRange(flight, range) {
       if (!flight || !range) return
       const points = this._trackPoints(flight, range[0], range[1])
-      this.flyToPoints(points, null, 1.2)
+      const obstacles = this._thermalObstacles(flight, -1)
+      this.flyToPoints(points, METRIC_PITCH, 1.2, obstacles)
     },
 
 
@@ -757,7 +845,18 @@ export default {
     // Heading is chosen so the points spread along screen-x (PCA on the
     // east/north plane). Range is computed from the actual FOV so all
     // points fit with a small margin.
-    flyToPoints(points, pitchOverride = null, marginScale = 1) {
+    //
+    // When `obstacles` is provided (an array of {center, radius}; may
+    // be empty), the function additionally searches around the
+    // centroid for a heading whose camera position is above terrain
+    // (sampled live) and outside every obstacle sphere. This avoids
+    // the camera ending up inside a mountain or inside another
+    // thermal cylinder. The search picks the acceptable heading
+    // closest to the PCA-derived default. When no candidate passes,
+    // the default is used as-is. Marked async because terrain
+    // sampling is async.
+    async flyToPoints(points, pitchOverride = null, marginScale = 1,
+                      obstacles = null) {
       if (!points.length) return
 
       // Centroid in ECEF.
@@ -788,17 +887,19 @@ export default {
       // Heading = perpendicular to the principal axis, so points spread
       // across the screen rather than into/out of it. Cesium heading is
       // measured from north (y), increasing east (x).
-      const heading = Math.atan2(-axisN, axisE)
+      const defaultHeading = Math.atan2(-axisN, axisE)
 
       // Camera basis in local ENU. Pitch follows current top-down toggle:
       // -90° in 2D mode, -45° otherwise. Callers may override (e.g. the
-      // thermal flyTo wants a flatter -15° to see column tilt).
+      // metric flyTos pass METRIC_PITCH = 0 — a level camera looking
+      // straight at the item — so the column tilt or segment slope
+      // reads in profile rather than from above).
       let pitch
       if (pitchOverride != null) pitch = pitchOverride
       else if (this.mode2D)      pitch = -CesiumMath.PI_OVER_TWO
       else                       pitch = CAMERA_PITCH
       const cp = Math.cos(pitch), sp = Math.sin(pitch)
-      const ch = Math.cos(heading), sh = Math.sin(heading)
+      const ch = Math.cos(defaultHeading), sh = Math.sin(defaultHeading)
       // Cesium's HeadingPitchRange: heading 0 = +y (north), pitch 0 = horizontal,
       // negative pitch = looking down. View direction (camera→target) in ENU:
       const view  = new Cartesian3(sh * cp,  ch * cp,  sp)
@@ -832,11 +933,83 @@ export default {
       // computation can yield a tiny range; keep the camera at least 100m back.
       if (needed < 100) needed = 100
 
+      // Optional obstacle-aware heading pick.
+      let heading = defaultHeading
+      if (obstacles)
+        heading = await this._pickGoodCameraHeading(
+          centroid, defaultHeading, pitch, needed, obstacles, enuToEcef)
+
       const sphere = new BoundingSphere(centroid, 0)
+      this._orbitCenter = Cartesian3.clone(centroid)
       this.viewer.camera.flyToBoundingSphere(sphere, {
         duration: 1.0,
         offset:   new HeadingPitchRange(heading, pitch, needed),
       })
+    },
+
+    // Search around `centroid` for a camera heading whose position is
+    // above terrain and outside all `obstacles` (each {center, radius}
+    // in ECEF). Returns the acceptable candidate closest to
+    // `defaultHeading`, or `defaultHeading` if none qualify. `enuToEcef`
+    // is the ENU-to-ECEF basis matrix at centroid (passed in to avoid
+    // recomputing).
+    async _pickGoodCameraHeading(centroid, defaultHeading, pitch, range,
+                                 obstacles, enuToEcef) {
+      const N = 16
+      const cp = Math.cos(pitch), sp = Math.sin(pitch)
+      // Camera offset (target → camera) in local ENU for heading h:
+      //   offset = (-r·cos(p)·sin(h), -r·cos(p)·cos(h), -r·sin(p))
+      // (derived from Cesium's HeadingPitchRange convention: at h=0,
+      // p=0 the camera is south of target on the horizon).
+      const camPositions = []
+      const camAlts      = []
+      const carto        = []
+      for (let k = 0; k < N; k++) {
+        const h  = (k / N) * 2 * Math.PI
+        const sh = Math.sin(h), ch = Math.cos(h)
+        const local = new Cartesian3(-range * cp * sh,
+                                     -range * cp * ch,
+                                     -range * sp)
+        const pos = Matrix4.multiplyByPoint(enuToEcef, local, new Cartesian3())
+        camPositions.push(pos)
+        const cg = Cartographic.fromCartesian(pos)
+        camAlts.push(cg.height)        // ellipsoidal camera altitude
+        cg.height = 0                  // sampleTerrain overwrites this
+        carto.push(cg)
+      }
+
+      // Sample terrain at all candidate camera lat/lons in one batch.
+      try {
+        const provider = await this.terrainReady
+        if (provider) await sampleTerrain(provider, 11, carto)
+      } catch (e) {
+        // If sampling fails, all heights stay 0 (sea level). The check
+        // below will then reject only candidates that are themselves
+        // below 0; not perfect but a safe-ish fallback.
+      }
+
+      const TERRAIN_MARGIN  = 50    // m; camera must clear terrain
+      const OBSTACLE_MARGIN = 200   // m beyond an obstacle's own radius
+
+      const acceptable = []
+      for (let k = 0; k < N; k++) {
+        const terrAlt = Number.isFinite(carto[k].height) ? carto[k].height : 0
+        if (camAlts[k] < terrAlt + TERRAIN_MARGIN) continue
+        let blocked = false
+        for (const o of obstacles) {
+          const d = Cartesian3.distance(camPositions[k], o.center)
+          if (d < o.radius + OBSTACLE_MARGIN) {blocked = true; break}
+        }
+        if (blocked) continue
+        const h = (k / N) * 2 * Math.PI
+        let d = Math.abs(h - defaultHeading)
+        // Wrap to shortest signed delta on the circle.
+        if (Math.PI < d) d = 2 * Math.PI - d
+        acceptable.push({h, d})
+      }
+      if (!acceptable.length) return defaultHeading
+      acceptable.sort((a, b) => a.d - b.d)
+      return acceptable[0].h
     },
 
     // Update the persistent hover decoration without destroying entities.
