@@ -4,9 +4,13 @@
 // by binary-searching the lat band, filtering candidates by lon, and
 // computing equirectangular distance for the survivors.
 //
-// Returns {name, iso, country, distanceM} for the closest takeoff
-// within MAX_M, or null when nothing's near. The country full name is
-// resolved here so callers don't need countries.json.
+// Returns {name, iso, country, distanceM, geoidOffset} for the closest
+// takeoff within MAX_M, or null when nothing's near. The country full
+// name is resolved here so callers don't need countries.json.
+// geoidOffset is EGM96 mean-sea-level above the WGS84 ellipsoid in
+// meters, baked in at build time so the runtime doesn't need the
+// EGM96 grid; consumers add it to orthometric IGC altitudes when
+// handing positions to Cesium.
 
 import takeoffsRaw  from './takeoffs.json'
 import countries    from './countries.json'
@@ -16,19 +20,21 @@ const M_PER_DEG   = 111000          // mean meters per degree latitude
 const MAX_DLAT_R  = (MAX_M / M_PER_DEG) * Math.PI / 180
 const N           = takeoffsRaw.length
 
-// Eager unpack into typed arrays. ~50 KB at runtime, parsed once.
-const latRad = new Float32Array(N)
-const lonRad = new Float32Array(N)
-const names  = new Array(N)
-const isos   = new Array(N)
+// Eager unpack into typed arrays. ~80 KB at runtime, parsed once.
+const latRad  = new Float32Array(N)
+const lonRad  = new Float32Array(N)
+const offsets = new Float32Array(N)
+const names   = new Array(N)
+const isos    = new Array(N)
 {
   const D2R = Math.PI / 180
   for (let i = 0; i < N; i++) {
     const t = takeoffsRaw[i]
-    latRad[i] = t[0] * D2R
-    lonRad[i] = t[1] * D2R
-    names[i]  = t[2]
-    isos[i]   = t[3]
+    latRad[i]  = t[0] * D2R
+    lonRad[i]  = t[1] * D2R
+    names[i]   = t[2]
+    isos[i]    = t[3]
+    offsets[i] = t[4] || 0
   }
 }
 
@@ -79,5 +85,6 @@ export const findNearestTakeoff = (qLat, qLon) => {
     iso,
     country: countries[iso] || iso,
     distanceM,
+    geoidOffset: offsets[bestI],
   }
 }

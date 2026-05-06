@@ -22,6 +22,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.2.1",
+    "egm96-universal": "^1.1.1",
     "pug": "^3.0.3",
     "stylus": "^0.64.0",
     "vite": "^6.0.7",

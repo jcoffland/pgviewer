@@ -21,7 +21,7 @@ const KIND_TO_TAB = {
   glide:    'glides',
   dive:     'dives',
   routeLeg: 'route',
-  waypoint: 'waypoints',
+  waypoint: 'route',
 }
 
 
@@ -103,7 +103,7 @@ export default {
     showThermals()  {return this.activeBottomTab == 'thermals'},
     showGlides()    {return this.activeBottomTab == 'glides'},
     showDives()     {return this.activeBottomTab == 'dives'},
-    showWaypoints() {return this.activeBottomTab == 'waypoints'},
+    showWaypoints() {return this.activeBottomTab == 'route'},
 
     // Flights ordered for display per the user's chosen sort key. The
     // raw `flights` array preserves load order (which determines color
@@ -298,6 +298,10 @@ export default {
       const flight = this.flights.find(f => f.id == this.selectedFlightId)
       if (!flight) return
       const t = flight.track
+      // Use takeoff elevation as a heuristic "task altitude" for flyTos
+      // that don't have native elevation data, so the camera target
+      // doesn't end up underground in mountainous regions.
+      const eleHint = t.ele && t.ele.length ? t.ele[0] : 0
       if (kind == 'thermal') {
         const seg = t.thermals?.[idx]
         if (seg) this.flyToThermal({a: seg[0], b: seg[1]})
@@ -306,18 +310,73 @@ export default {
         if (!seg) return
         this._flyAfter2D(() => this.$refs.globe?.flyToFixRange(
           flight, [seg[0], seg[1]]))
-      } else if (kind == 'routeLeg') {
-        const decl = t.declaration
-        if (!decl || !decl.tps || decl.tps.length < 2) return
-        const a = decl.tps[idx]
-        const b = decl.tps[idx + 1]
-        if (!a || !b) return
-        this._flyAfter2D(() => this.$refs.globe?.flyToCoords(
-          [a.coord, b.coord]))
       } else if (kind == 'waypoint') {
-        const tp = t.declaration?.tps?.[idx]
-        if (!tp) return
-        this._flyAfter2D(() => this.$refs.globe?.flyToCoords([tp.coord]))
+        // WaypointsPanel shows interior turnpoints only: drops the
+        // first (TAKEOFF) and last (LANDING) C-record entries. The
+        // alternating row index references this interior subset.
+        const all = t.declaration?.tps
+        if (!all || all.length < 3) return
+        const isNull = c => c.lat == 0 && c.lon == 0
+        const interior = all.slice(1, -1).filter(tp => !isNull(tp.coord))
+        const coords = idx % 2 == 0
+          ? [interior[idx / 2]?.coord]
+          : [interior[(idx - 1) / 2]?.coord,
+             interior[(idx + 1) / 2]?.coord]
+        const real = coords.filter(c => c)
+        if (!real.length) return
+        this._flyAfter2D(() => this.$refs.globe?.flyToCoords(
+          real, eleHint, {clampToGround: true}))
+      } else if (kind == 'routeLeg') {
+        // RoutePanel rows are: S (takeoff), T1, L1, T2, L2, ..., Tn,
+        // E (landing). Bookend legs (S→T1 and Tn→E) are NOT rows;
+        // the sequence skips them. So row 0 = S, row 2n = E (where n
+        // = tp count); interior rows 1..2n-1 alternate T/L.
+        //
+        // The points array is takeoff + scoring tps + landing
+        // (length n+2). Row decoding:
+        //   r == 0:        → fly to points[0]            (S)
+        //   r == 2n:       → fly to points[n+1]          (E)
+        //   r odd  (2k+1): → fly to points[k+1]          (T(k+1))
+        //   r even (2k):   → fly to leg points[k]..[k+1] (Lk)
+        //
+        // ele is bumped by the track's geoid offset so the camera
+        // target sits at the same ellipsoidal altitude where the
+        // entities are actually drawn.
+        const route = flight.score?.route
+        if (!route || !route.tps || !route.tps.length) return
+        const off    = t.geoidOffset || 0
+        const wrapTp = p => ({
+          lat: p.lat * Math.PI / 180,
+          lon: p.lon * Math.PI / 180,
+          latDeg: p.lat,
+          lonDeg: p.lon,
+          ele: p.ele + off,
+        })
+        const wrapCoord = c => ({
+          lat: c.lat, lon: c.lon, latDeg: c.latDeg, lonDeg: c.lonDeg,
+          ele: c.ele + off,
+        })
+        const points = []
+        if (2 <= t.lat.length) points.push(wrapCoord(t.coord(0)))
+        for (const p of route.tps) points.push(wrapTp(p))
+        if (2 <= t.lat.length)
+          points.push(wrapCoord(t.coord(t.lat.length - 1)))
+        const n = route.tps.length
+        let coords
+        if (idx == 0)            coords = [points[0]]
+        else if (idx == 2 * n)   coords = [points[n + 1]]
+        else if (idx % 2 == 1)   coords = [points[(idx + 1) / 2]]
+        else                     coords = [points[idx / 2],
+                                           points[idx / 2 + 1]]
+        const real = coords.filter(c => c)
+        if (!real.length) return
+        // S and E sit on terrain; their track.ele is orthometric and
+        // would be interpreted ~50m underground by Cesium (ellipsoidal
+        // reference). Clamp to terrain instead. Interior tps and legs
+        // are in-air; their absolute altitude framing is fine.
+        const onGround = idx == 0 || idx == 2 * n
+        this._flyAfter2D(() => this.$refs.globe?.flyToCoords(
+          real, eleHint, {clampToGround: onGround}))
       }
     },
 

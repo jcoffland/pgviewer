@@ -18,7 +18,6 @@ const TABS = [
   {id: 'thermals',  label: 'Thermals'},
   {id: 'glides',    label: 'Glides'},
   {id: 'dives',     label: 'Dives'},
-  {id: 'waypoints', label: 'Waypoints'},
 ]
 
 export default {
@@ -83,15 +82,24 @@ export default {
       :active='activeTab == "altitude" && !collapsed',
       @hover='onHover',
       @zoom-to-fit='onZoom')
-    route-panel(
-      v-show='activeTab == "route"',
-      :flights='flights',
-      :selected-id='selectedId',
-      :hover-time='hoverTime',
-      :active='activeTab == "route" && !collapsed',
-      :selected-index='selected.routeLeg',
-      @update:selected-index='setSelected("routeLeg", $event)',
-      @fly-to='flyTo("routeLeg", $event)')
+    .route-tab(v-show='activeTab == "route"')
+      route-panel(
+        :flights='flights',
+        :selected-id='selectedId',
+        :hover-time='hoverTime',
+        :active='activeTab == "route" && !collapsed',
+        :selected-index='selected.routeLeg',
+        @update:selected-index='setSelected("routeLeg", $event)',
+        @fly-to='flyTo("routeLeg", $event)')
+      .divider
+      waypoints-panel(
+        :flights='flights',
+        :selected-id='selectedId',
+        :hover-time='hoverTime',
+        :active='activeTab == "route" && !collapsed',
+        :selected-index='selected.waypoint',
+        @update:selected-index='setSelected("waypoint", $event)',
+        @fly-to='flyTo("waypoint", $event)')
     thermals-panel(
       v-show='activeTab == "thermals"',
       :flights='flights',
@@ -120,15 +128,6 @@ export default {
       :selected-index='selected.dive',
       @update:selected-index='setSelected("dive", $event)',
       @fly-to='flyTo("dive", $event)')
-    waypoints-panel(
-      v-show='activeTab == "waypoints"',
-      :flights='flights',
-      :selected-id='selectedId',
-      :hover-time='hoverTime',
-      :active='activeTab == "waypoints" && !collapsed',
-      :selected-index='selected.waypoint',
-      @update:selected-index='setSelected("waypoint", $event)',
-      @fly-to='flyTo("waypoint", $event)')
 </template>
 
 
@@ -187,6 +186,32 @@ export default {
 
     > *
       min-height 0
+
+    .route-tab
+      flex 1
+      display flex
+      min-width 0
+      min-height 0
+      background #1a1a1a
+
+      // Each panel takes exactly half the width. A 1px right border on
+      // the route half is the only separator between Route and Task.
+      // Inner columns (header info, list, item info) are fixed-width;
+      // any leftover space within a half stays the same dark
+      // background as the item-info column so the trailing area reads
+      // as part of the per-item info box rather than empty void.
+      > .route-panel,
+      > .waypoints-panel
+        flex 1 1 0
+        min-width 0
+        min-height 0
+        background #1a1a1a
+
+      > .route-panel
+        border-right 1px solid #333
+
+      .divider
+        display none
 
   button.icon
     background transparent

@@ -137,6 +137,7 @@ export class Track {
     this.device      = opts.device      || null
     this.remark      = opts.remark      || null
     this.declaration = opts.declaration || null
+    this.geoidOffset = 0
     this._analyse(20)
   }
 
@@ -489,6 +490,7 @@ export class Track {
       coreVar: this.coreVar,
       coreResid: this.coreResid,
       thermals: this.thermals, glides: this.glides, dives: this.dives,
+      geoidOffset: this.geoidOffset,
     }
   }
 
@@ -528,6 +530,7 @@ export class Track {
     track.thermals = p.thermals
     track.glides   = p.glides
     track.dives    = p.dives
+    track.geoidOffset = p.geoidOffset || 0
     if (p.declaration) {
       track.declaration = {
         name: p.declaration.name,

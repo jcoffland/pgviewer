@@ -76,4 +76,16 @@ describe('findNearestTakeoff', () => {
     expect(r).not.toBeNull()
     expect(r.name).toBe('Ager 1')
   })
+
+  it('returns the EGM96 geoid offset for the matched site', () => {
+    // Panarotta (Italian Alps): geoid is ~+47-50m above the WGS84
+    // ellipsoid in the region. We rebuild from XContest data so the
+    // exact value depends on the EGM96 grid; just sanity-check the
+    // magnitude.
+    const r = deg(46.04157, 11.31693)
+    expect(r).not.toBeNull()
+    expect(r.name).toBe('Panarotta')
+    expect(r.geoidOffset).toBeGreaterThan(40)
+    expect(r.geoidOffset).toBeLessThan(60)
+  })
 })

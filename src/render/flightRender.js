@@ -9,16 +9,17 @@
 import {
   BoundingSphere, Cartesian2, Cartesian3, Color,
   ColorGeometryInstanceAttribute, ComponentDatatype, Entity, Geometry,
-  GeometryAttribute, GeometryInstance, HorizontalOrigin, LabelStyle,
-  Material, PerInstanceColorAppearance, PolylineCollection, Primitive,
-  PrimitiveType, Transforms, VerticalOrigin,
+  GeometryAttribute, GeometryInstance, HeightReference, HorizontalOrigin,
+  LabelStyle, Material, PerInstanceColorAppearance, PolylineCollection,
+  Primitive, PrimitiveType, Transforms, VerticalOrigin,
 } from 'cesium'
 import {
   Bounds, Scale, ZeroCenteredScale,
   defaultGradient, bilinearGradient,
   circleCoords,
 } from '../igc/index.js'
-import {TURNPOINT_ICON, START_ICON, END_ICON} from '../igc/routeIcons.js'
+import {TURNPOINT_ICON, WAYPOINT_ICON, START_ICON, END_ICON}
+  from '../igc/routeIcons.js'
 
 
 const TRACK_WIDTH       = 2
@@ -39,14 +40,16 @@ const hexToCesium  = hex            => Color.fromCssColorString(hex)
 
 // Build a flat [lon, lat, ele, ...] degrees array from a track over the
 // half-open index range [a, b). Defaults to the whole track. Output goes
-// through fromDegreesArrayHeights.
-const cartesians = (track, a = 0, b = track.lat.length) => {
+// through fromDegreesArrayHeights. `eleOffset` is added to every fix's
+// altitude on the way out — used to convert orthometric IGC altitudes
+// into Cesium's ellipsoidal frame via the per-flight geoid offset.
+const cartesians = (track, a = 0, b = track.lat.length, eleOffset = 0) => {
   const out = new Array((b - a) * 3)
   let k = 0
   for (let i = a; i < b; i++) {
     out[k++] = track.lon[i] * 180 / Math.PI
     out[k++] = track.lat[i] * 180 / Math.PI
-    out[k++] = track.ele[i]
+    out[k++] = track.ele[i] + eleOffset
   }
   return Cartesian3.fromDegreesArrayHeights(out)
 }
@@ -114,10 +117,11 @@ const buildTrackCollection = (flight, key, scale) => {
   const track = flight.track
   const n     = track.lat.length
   if (n < 2) return coll
+  const off = track.geoidOffset || 0
 
   if (key == 'solid_color' || !scale) {
     coll.add({
-      positions: cartesians(track),
+      positions: cartesians(track, 0, n, off),
       width:     TRACK_WIDTH,
       material:  Material.fromType('Color',
         {color: hexToCesium(flight.color)}),
@@ -141,7 +145,7 @@ const buildTrackCollection = (flight, key, scale) => {
     if (i == buckets.length || buckets[i] != buckets[runStart]) {
       // run [runStart, i) covers indices [runStart, i] inclusive
       coll.add({
-        positions: cartesians(track, runStart, i + 1),
+        positions: cartesians(track, runStart, i + 1, off),
         width:     TRACK_WIDTH,
         material:  Material.fromType('Color',
           {color: colors[buckets[runStart]]}),
@@ -162,7 +166,8 @@ const buildTrackCollection = (flight, key, scale) => {
 const buildAnalysis = (flight, slices, baseColor, kind) => {
   const out = {flat: [], byIndex: []}
   if (!flight.track.elevationData || !slices.length) return out
-  const t = flight.track
+  const t   = flight.track
+  const off = t.geoidOffset || 0
 
   for (let s = 0; s < slices.length; s++) {
     const [a, b] = slices[s]
@@ -174,8 +179,8 @@ const buildAnalysis = (flight, slices, baseColor, kind) => {
     const line = new Entity({
       polyline: {
         positions: Cartesian3.fromDegreesArrayHeights([
-          c0.lonDeg, c0.latDeg, c0.ele,
-          c1.lonDeg, c1.latDeg, c1.ele,
+          c0.lonDeg, c0.latDeg, c0.ele + off,
+          c1.lonDeg, c1.latDeg, c1.ele + off,
         ]),
         width:    ANALYSIS_WIDTH,
         material: baseColor,
@@ -198,7 +203,7 @@ const buildAnalysis = (flight, slices, baseColor, kind) => {
       label = (-dz).toFixed(0) + 'm at ' + (dz / dt).toFixed(1) + 'm/s'
 
     const marker = new Entity({
-      position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele),
+      position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele + off),
       point: {
         pixelSize:    6,
         color:        baseColor,
@@ -268,6 +273,7 @@ const buildThermalLines = flight => {
   if (!t.elevationData || !t.thermals) return out
   const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
   const R_E     = 6371000
+  const off     = t.geoidOffset || 0
   for (let s = 0; s < t.thermals.length; s++) {
     const [a, b] = t.thermals[s]
     const c0  = t.coord(a)
@@ -277,7 +283,7 @@ const buildThermalLines = flight => {
 
     for (const c of [c0, c1]) {
       const dot = new Entity({
-        position: Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele),
+        position: Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele + off),
         point: {
           pixelSize:    ENDPOINT_DOT_PIXEL_SIZE,
           color:        THERMAL_LINE_BLACK,
@@ -298,7 +304,7 @@ const buildThermalLines = flight => {
       const toDeg = 180 / Math.PI
       for (const k of ks) {
         const kn = knots.get(k)
-        flat.push(kn.lon * toDeg, kn.lat * toDeg, k * BAND_HEIGHT)
+        flat.push(kn.lon * toDeg, kn.lat * toDeg, k * BAND_HEIGHT + off)
       }
       const center = new Entity({
         polyline: {
@@ -314,7 +320,7 @@ const buildThermalLines = flight => {
     }
 
     const label = new Entity({
-      position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele),
+      position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele + off),
       label: {
         text:            `T${s + 1}`,
         font:            '11px sans-serif',
@@ -363,18 +369,24 @@ const buildTask = flight => {
   if (!decl) return []
   const out = []
 
-  const seen = new Set()
-  for (const tp of decl.tps) {
-    if (seen.has(tp.name)) continue
-    seen.add(tp.name)
+  const isNullIsland = c => c.lat == 0 && c.lon == 0
+
+  // Iterate the interior tps only: by IGC convention the first
+  // C-record is takeoff and the last is landing. Their billboards
+  // would overlap the START/END icons drawn by buildRoute, and
+  // they're not part of the actual task.
+  const interior = decl.tps.slice(1, -1)
+  for (const tp of interior) {
+    if (isNullIsland(tp.coord)) continue
     out.push(new Entity({
       position: Cartesian3.fromDegrees(
         tp.coord.lonDeg, tp.coord.latDeg, 0),
-      point: {
-        pixelSize:    8,
-        color:        TASK_COLOR,
-        outlineColor: Color.BLACK,
-        outlineWidth: 1,
+      billboard: {
+        image:            WAYPOINT_ICON,
+        verticalOrigin:   VerticalOrigin.CENTER,
+        horizontalOrigin: HorizontalOrigin.CENTER,
+        heightReference:  HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
       label: {
         text:            tp.name,
@@ -391,8 +403,9 @@ const buildTask = flight => {
   }
 
   const seenRadius = new Set()
-  for (const tp of decl.tps) {
+  for (const tp of interior) {
     if (!tp.radius) continue
+    if (isNullIsland(tp.coord)) continue
     const key = tp.name + '|' + tp.radius
     if (seenRadius.has(key)) continue
     seenRadius.add(key)
@@ -408,10 +421,12 @@ const buildTask = flight => {
     }))
   }
 
+  // Connect only the interior turnpoints. Null-island sentinels still
+  // break the chain (no line into/out of an undeclared point).
   let prev = null
-  for (const tp of decl.tps) {
+  for (const tp of interior) {
+    if (isNullIsland(tp.coord)) {prev = null; continue}
     if (!prev) {prev = tp; continue}
-    if (prev.name == tp.name) continue
     out.push(new Entity({
       polyline: {
         positions: Cartesian3.fromDegreesArray([
@@ -569,6 +584,7 @@ const buildThermalCylinders = (flight, scales) => {
   if (!climbScale) return []
   const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
   const R_E     = 6371000
+  const off     = t.geoidOffset || 0
   const out     = []
 
   for (let s = 0; s < t.thermals.length; s++) {
@@ -582,9 +598,11 @@ const buildThermalCylinders = (flight, scales) => {
       if (kb != ka + 1) continue                // gap, no band
       const a0 = knots.get(ka), a1 = knots.get(kb)
       const c0 = Cartesian3.fromDegrees(
-        a0.lon * 180 / Math.PI, a0.lat * 180 / Math.PI, ka * BAND_HEIGHT)
+        a0.lon * 180 / Math.PI, a0.lat * 180 / Math.PI,
+        ka * BAND_HEIGHT + off)
       const c1 = Cartesian3.fromDegrees(
-        a1.lon * 180 / Math.PI, a1.lat * 180 / Math.PI, kb * BAND_HEIGHT)
+        a1.lon * 180 / Math.PI, a1.lat * 180 / Math.PI,
+        kb * BAND_HEIGHT + off)
       const geom = obliqueCylinderGeometry(c0, c1, a0.r, a1.r)
       const W    = 0.5 * (a0.W + a1.W)
       const rgba = climbScale.color(W)
@@ -622,15 +640,17 @@ const buildThermalCylinders = (flight, scales) => {
 const buildShadowWall = flight => {
   const track = flight.track
   if (track.lat.length < 2) return []
+  const off = track.geoidOffset || 0
   const wall = {
-    positions: cartesians(track),
+    positions: cartesians(track, 0, track.lat.length, off),
     material:  SHADOW_FILL,
     outline:   false,
   }
   if (flight.terrainHeights) {
     // Patch NaN entries (terrain provider gaps) with the fix's own
-    // elevation so the wall geometry stays well-defined; the wall
-    // collapses to zero height locally rather than glitching.
+    // (offset-corrected) altitude so the wall geometry stays
+    // well-defined; the wall collapses to zero height locally rather
+    // than glitching.
     const src = flight.terrainHeights
     const ele = track.ele
     let hasNaN = false
@@ -639,7 +659,7 @@ const buildShadowWall = flight => {
     if (hasNaN) {
       const safe = new Float32Array(src.length)
       for (let i = 0; i < src.length; i++)
-        safe[i] = Number.isFinite(src[i]) ? src[i] : ele[i]
+        safe[i] = Number.isFinite(src[i]) ? src[i] : ele[i] + off
       wall.minimumHeights = safe
     } else wall.minimumHeights = src
   }
@@ -658,6 +678,7 @@ const buildRoute = flight => {
   const route = flight.score && flight.score.route
   if (!route || !route.legs || !route.legs.length) return []
   const out = []
+  const off = flight.track.geoidOffset || 0
 
   const lineMaterial = Color.WHITE
 
@@ -665,11 +686,12 @@ const buildRoute = flight => {
     out.push(new Entity({
       polyline: {
         positions: Cartesian3.fromDegreesArrayHeights([
-          leg.a.lon, leg.a.lat, leg.a.ele,
-          leg.b.lon, leg.b.lat, leg.b.ele,
+          leg.a.lon, leg.a.lat, leg.a.ele + off,
+          leg.b.lon, leg.b.lat, leg.b.ele + off,
         ]),
-        width:    TRACK_WIDTH,
-        material: lineMaterial,
+        width:             TRACK_WIDTH,
+        material:          lineMaterial,
+        depthFailMaterial: lineMaterial,
       },
     }))
   }
@@ -678,7 +700,7 @@ const buildRoute = flight => {
   const tps = route.tps || []
   for (const tp of tps) {
     out.push(new Entity({
-      position: Cartesian3.fromDegrees(tp.lon, tp.lat, tp.ele),
+      position: Cartesian3.fromDegrees(tp.lon, tp.lat, tp.ele + off),
       billboard: {
         image:           TURNPOINT_ICON,
         verticalOrigin:  VerticalOrigin.CENTER,
@@ -688,30 +710,37 @@ const buildRoute = flight => {
     }))
   }
 
-  // Start (takeoff) and end (landing) markers — at the FIRST and LAST
-  // track fixes, not the route's entry/exit points (which sit on the
-  // first/last leg endpoint).
+  // Start (takeoff) and end (landing) markers at the first and last
+  // track fixes. Clamped to terrain because IGC altitudes are
+  // orthometric (above geoid) while Cesium's positioning is
+  // ellipsoidal — passing the raw ele puts the icon ~50m underground
+  // in mountainous regions where the geoid-ellipsoid offset is large.
+  // CLAMP_TO_GROUND lets Cesium resolve the icon against terrain
+  // directly, which is also visually right (the pilot really took
+  // off from / landed on that surface).
   const t = flight.track
   const n = t.lat.length
   if (2 <= n) {
-    const deg = i => [t.lon[i] * 180 / Math.PI, t.lat[i] * 180 / Math.PI, t.ele[i]]
-    const [lo0, la0, el0] = deg(0)
-    const [loN, laN, elN] = deg(n - 1)
+    const deg = i => [t.lon[i] * 180 / Math.PI, t.lat[i] * 180 / Math.PI]
+    const [lo0, la0] = deg(0)
+    const [loN, laN] = deg(n - 1)
     out.push(new Entity({
-      position: Cartesian3.fromDegrees(lo0, la0, el0),
+      position: Cartesian3.fromDegrees(lo0, la0, 0),
       billboard: {
         image: START_ICON,
-        verticalOrigin:  VerticalOrigin.CENTER,
+        verticalOrigin:   VerticalOrigin.CENTER,
         horizontalOrigin: HorizontalOrigin.CENTER,
+        heightReference:  HeightReference.CLAMP_TO_GROUND,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     }))
     out.push(new Entity({
-      position: Cartesian3.fromDegrees(loN, laN, elN),
+      position: Cartesian3.fromDegrees(loN, laN, 0),
       billboard: {
         image: END_ICON,
-        verticalOrigin:  VerticalOrigin.CENTER,
+        verticalOrigin:   VerticalOrigin.CENTER,
         horizontalOrigin: HorizontalOrigin.CENTER,
+        heightReference:  HeightReference.CLAMP_TO_GROUND,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     }))
@@ -932,6 +961,8 @@ export class FlightLayer {
 
   // BoundingSphere covering all coords. Used by camera.flyTo.
   boundingSphere() {
-    return BoundingSphere.fromPoints(cartesians(this.flight.track))
+    const t = this.flight.track
+    return BoundingSphere.fromPoints(
+      cartesians(t, 0, t.lat.length, t.geoidOffset || 0))
   }
 }

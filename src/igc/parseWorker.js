@@ -19,6 +19,7 @@ self.onmessage = async e => {
     const takeoff   = track.lat.length
       ? findNearestTakeoff(track.lat[0], track.lon[0])
       : null
+    track.geoidOffset = takeoff?.geoidOffset || 0
     self.postMessage({
       id, ok: true,
       plainTrack: track.toPlain(),

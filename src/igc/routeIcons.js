@@ -32,3 +32,14 @@ export const END_ICON = enc(
   '<circle cx="11" cy="11" r="10" fill="#c4302b"/>' +
   '<path d="M7 7 L15 15 M15 7 L7 15" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>' +
   '</svg>')
+
+
+// 16x16. Circle with a center dot. Used for declared task waypoints.
+// Black halo + white ring + white center dot for contrast on any
+// background.
+export const WAYPOINT_ICON = enc(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">' +
+  '<circle cx="8" cy="8" r="6" fill="none" stroke="#000" stroke-width="3.2"/>' +
+  '<circle cx="8" cy="8" r="6" fill="none" stroke="#fff" stroke-width="1.6"/>' +
+  '<circle cx="8" cy="8" r="1.8" fill="#fff" stroke="#000" stroke-width="0.8"/>' +
+  '</svg>')

@@ -4,7 +4,7 @@ import {
   HeadingPitchRange, ImageryLayer, KeyboardEventModifier, MapMode2D,
   Math as CesiumMath, Matrix4, Rectangle, ScreenSpaceEventHandler,
   ScreenSpaceEventType, Terrain, Transforms, UrlTemplateImageryProvider,
-  Viewer, sampleTerrainMostDetailed,
+  Viewer, sampleTerrain, sampleTerrainMostDetailed,
 } from 'cesium'
 import {aggregateBounds, buildScale, FlightLayer} from '../render/flightRender.js'
 
@@ -468,7 +468,7 @@ export default {
       }
     },
 
-    flyToSphere(sphere) {
+    flyToSphere(sphere, heading = 0) {
       const pitch = this.mode2D ? -CesiumMath.PI_OVER_TWO : CAMERA_PITCH
       // range = 0 lets Cesium compute the distance needed to fit the
       // whole sphere in view at the chosen heading/pitch. Cesium's auto
@@ -477,7 +477,7 @@ export default {
       const tight = new BoundingSphere(sphere.center, sphere.radius * 0.85)
       this.viewer.camera.flyToBoundingSphere(tight, {
         duration: 1.0,
-        offset:   new HeadingPitchRange(0, pitch, 0),
+        offset:   new HeadingPitchRange(heading, pitch, 0),
       })
     },
 
@@ -589,12 +589,13 @@ export default {
     // a slice of the flight.
     _trackPoints(flight, a, b) {
       const t = flight.track
+      const off = t.geoidOffset || 0
       const points = []
       const stride = Math.max(1, Math.floor((b - a + 1) / 64))
       for (let i = a; i <= b; i += stride) {
         const lonDeg = t.lon[i] * 180 / Math.PI
         const latDeg = t.lat[i] * 180 / Math.PI
-        points.push(Cartesian3.fromDegrees(lonDeg, latDeg, t.ele[i]))
+        points.push(Cartesian3.fromDegrees(lonDeg, latDeg, t.ele[i] + off))
       }
       return points
     },
@@ -639,11 +640,12 @@ export default {
       }
       if (any) {
         const toDeg = 180 / Math.PI
+        const off   = t.geoidOffset || 0
         for (const lo of [lonMin, lonMax])
           for (const la of [latMin, latMax])
             for (const el of [eleMin, eleMax])
               points.push(Cartesian3.fromDegrees(
-                lo * toDeg, la * toDeg, el))
+                lo * toDeg, la * toDeg, el + off))
       }
       this.flyToPoints(points, 0, 1.6)
     },
@@ -661,18 +663,94 @@ export default {
 
     // Frame an array of Coord objects (lat/lon in radians). Used for
     // waypoints and route legs where there's no underlying fix range.
-    // Altitude is forced to 0 to match how task turnpoints are drawn
-    // (on the ground plane). Coords at the null island (lat == 0 &&
-    // lon == 0) are filtered out — these are sentinels for "no
-    // turnpoint declared" in IGC C-records and would otherwise pull
-    // the camera to mid-Atlantic.
-    flyToCoords(coords) {
+    // - `eleHint` is a constant altitude applied to points without
+    //   their own ele.
+    // - `clampToGround: true` ignores ele/eleHint and asynchronously
+    //   samples terrain so each point sits on the surface (matches
+    //   billboards drawn with heightReference: CLAMP_TO_GROUND). Used
+    //   for declared waypoints where the IGC C-record altitude is
+    //   usually 0/missing and the icon is drawn on terrain.
+    // Coords at null island are filtered out (sentinels for "no
+    // turnpoint declared" in IGC C-records). Uses
+    // BoundingSphere.fromPoints so legs of arbitrary length frame
+    // correctly.
+    flyToCoords(coords, eleHint = 0, opts = {}) {
       if (!coords || !coords.length) return
       const real = coords.filter(c => c.lat != 0 || c.lon != 0)
       if (!real.length) return
+      if (opts.clampToGround) {
+        this._flyToCoordsClamped(real, eleHint)
+        return
+      }
       const points = real.map(c => Cartesian3.fromDegrees(
-        c.lonDeg, c.latDeg, 0))
-      this.flyToPoints(points, null, 1.2)
+        c.lonDeg, c.latDeg, c.ele != null ? c.ele : eleHint))
+      this._flyToPointsAsSphere(points)
+    },
+
+    // Async terrain-sample variant. Awaits the world-terrain provider
+    // ready, then samples with a fixed level. Using sampleTerrain with
+    // a level instead of sampleTerrainMostDetailed avoids Cesium's
+    // availability-tree edge case that crashes the renderer when
+    // sampling far outside any pre-loaded coverage. Failures fall back
+    // to flying at the takeoff-elevation hint rather than not flying.
+    async _flyToCoordsClamped(coords, eleHint) {
+      const carto = coords.map(c => Cartographic.fromRadians(c.lon, c.lat))
+      try {
+        const provider = await this.terrainReady
+        if (!this.viewer) return
+        // Level 11 ≈ 19m horizontal resolution, plenty for camera
+        // framing without hammering tile fetches.
+        await sampleTerrain(provider, 11, carto)
+      } catch (e) {
+        for (const cg of carto) cg.height = eleHint
+      }
+      if (!this.viewer) return
+      const points = carto.map(cg => Cartesian3.fromRadians(
+        cg.longitude, cg.latitude, cg.height || eleHint))
+      this._flyToPointsAsSphere(points)
+    },
+
+    _flyToPointsAsSphere(points) {
+      const sphere = BoundingSphere.fromPoints(points)
+      // Single-point BoundingSphere has radius 0; expand so the camera
+      // doesn't end up on top of the point.
+      if (sphere.radius < 100) sphere.radius = 1000
+      // Choose camera heading perpendicular to the points' principal
+      // axis in local east-north so the elongated dimension spreads
+      // across the screen rather than into/out of it. Without this,
+      // a long north-south leg viewed from heading=0 gets clipped at
+      // the bottom because the FOV's vertical extent is smaller than
+      // its horizontal extent (and made narrower still by the pitch).
+      this.flyToSphere(sphere, this._headingForPoints(points, sphere.center))
+    },
+
+    // PCA on the (east, north) projection of `points` around `center`.
+    // Returns a heading in radians (0 = north, +x = east) such that
+    // the points' principal axis is perpendicular to the view
+    // direction. Falls back to 0 when the points are collinear or
+    // single.
+    _headingForPoints(points, center) {
+      if (points.length < 2) return 0
+      const enuToEcef = Transforms.eastNorthUpToFixedFrame(center)
+      const ecefToEnu = Matrix4.inverse(enuToEcef, new Matrix4())
+      let see = 0, snn = 0, sen = 0
+      for (const p of points) {
+        const v = Matrix4.multiplyByPoint(ecefToEnu, p, new Cartesian3())
+        see += v.x * v.x; snn += v.y * v.y; sen += v.x * v.y
+      }
+      // Eigenvector of largest eigenvalue of [[see, sen], [sen, snn]].
+      const tr   = see + snn
+      const det  = see * snn - sen * sen
+      const disc = Math.sqrt(Math.max(0, tr * tr / 4 - det))
+      const lam  = tr / 2 + disc
+      let axisE  = sen
+      let axisN  = lam - see
+      const len = Math.hypot(axisE, axisN)
+      if (len < 1e-6) return 0
+      axisE /= len; axisN /= len
+      // Heading 0 = +north (y), increasing east (x). Look perpendicular
+      // to the principal axis so the spread is across the screen.
+      return Math.atan2(-axisN, axisE)
     },
 
     // Fit a set of 3D points in the camera view at fixed pitch -45°.
@@ -774,7 +852,8 @@ export default {
           const tt = f.track.t
           if (t < tt[0] || tt[tt.length - 1] < t) continue
           const c = f.track.coordAt(new Date(t * 1000))
-          const pos = Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele)
+          const off = f.track.geoidOffset || 0
+          const pos = Cartesian3.fromDegrees(c.lonDeg, c.latDeg, c.ele + off)
 
           // Pilot dot — create or update.
           let dot = this.hoverDots.get(f.id)
