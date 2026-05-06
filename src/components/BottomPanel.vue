@@ -12,8 +12,9 @@ import WaypointsPanel from './WaypointsPanel.vue'
 // rendering to per-tab components.
 const TABS = [
   {id: 'altitude', label: 'Altitude'},
+  {id: 'metrics',  label: 'Analysis'},
   {id: 'route',    label: 'Route'},
-  {id: 'metrics',  label: 'Metrics'},
+  {id: 'task',     label: 'Task'},
 ]
 
 export default {
@@ -39,6 +40,42 @@ export default {
     return {TABS}
   },
 
+  watch: {
+    visibleTabs: {
+      immediate: true,
+      handler(tabs) {
+        // If the previously-active tab vanished (e.g. switched to a
+        // flight without a declared task while the Task tab was
+        // active), fall back to Altitude. Altitude is always present.
+        if (!tabs.some(t => t.id == this.activeTab))
+          this.$emit('update:activeTab', 'altitude')
+      },
+    },
+  },
+
+  computed: {
+    selectedFlight() {
+      if (this.selectedId == null) return null
+      return this.flights.find(f => f.id == this.selectedId) || null
+    },
+
+    // Task tab is shown only when the IGC declaration has interior
+    // turnpoints (the first/last C-records are takeoff/landing
+    // bookends). Without any declared task there's nothing to show
+    // so the tab is hidden — keeps the tab strip uncluttered for
+    // flights without a registered task.
+    hasTask() {
+      const decl = this.selectedFlight?.track?.declaration
+      if (!decl || !decl.tps || decl.tps.length < 3) return false
+      const isNull = c => c.lat == 0 && c.lon == 0
+      return decl.tps.slice(1, -1).some(tp => !isNull(tp.coord))
+    },
+
+    visibleTabs() {
+      return TABS.filter(t => t.id != 'task' || this.hasTask)
+    },
+  },
+
   methods: {
     onHover(t)  {this.$emit('hover', t)},
     onZoom()    {this.$emit('zoom-to-fit')},
@@ -52,6 +89,8 @@ export default {
     flyTo(kind, idx) {
       this.$emit('fly-to-item', {kind, idx})
     },
+    stepRoute(delta) {this.$refs.routePanel?.step(delta)},
+    stepTask(delta)  {this.$refs.taskPanel?.step(delta)},
   },
 }
 </script>
@@ -62,7 +101,7 @@ export default {
   .header
     .tabs
       button.tab(
-        v-for='tab in TABS',
+        v-for='tab in visibleTabs',
         :key='tab.id',
         :class='{active: activeTab == tab.id}',
         @click='setTab(tab.id)') {{ $t(tab.label) }}
@@ -80,24 +119,26 @@ export default {
       :active='activeTab == "altitude" && !collapsed',
       @hover='onHover',
       @zoom-to-fit='onZoom')
-    .route-tab(v-show='activeTab == "route"')
-      route-panel(
-        :flights='flights',
-        :selected-id='selectedId',
-        :hover-time='hoverTime',
-        :active='activeTab == "route" && !collapsed',
-        :selected-index='selected.routeLeg',
-        @update:selected-index='setSelected("routeLeg", $event)',
-        @fly-to='flyTo("routeLeg", $event)')
-      .divider
-      waypoints-panel(
-        :flights='flights',
-        :selected-id='selectedId',
-        :hover-time='hoverTime',
-        :active='activeTab == "route" && !collapsed',
-        :selected-index='selected.waypoint',
-        @update:selected-index='setSelected("waypoint", $event)',
-        @fly-to='flyTo("waypoint", $event)')
+    route-panel(
+      v-show='activeTab == "route"',
+      ref='routePanel',
+      :flights='flights',
+      :selected-id='selectedId',
+      :hover-time='hoverTime',
+      :active='activeTab == "route" && !collapsed',
+      :selected-index='selected.routeLeg',
+      @update:selected-index='setSelected("routeLeg", $event)',
+      @fly-to='flyTo("routeLeg", $event)')
+    waypoints-panel(
+      v-show='activeTab == "task"',
+      ref='taskPanel',
+      :flights='flights',
+      :selected-id='selectedId',
+      :hover-time='hoverTime',
+      :active='activeTab == "task" && !collapsed',
+      :selected-index='selected.waypoint',
+      @update:selected-index='setSelected("waypoint", $event)',
+      @fly-to='flyTo("waypoint", $event)')
     metrics-panel(
       v-show='activeTab == "metrics"',
       :flights='flights',
@@ -166,32 +207,6 @@ export default {
 
     > *
       min-height 0
-
-    .route-tab
-      flex 1
-      display flex
-      min-width 0
-      min-height 0
-      background #1a1a1a
-
-      // Each panel takes exactly half the width. A 1px right border on
-      // the route half is the only separator between Route and Task.
-      // Inner columns (header info, list, item info) are fixed-width;
-      // any leftover space within a half stays the same dark
-      // background as the item-info column so the trailing area reads
-      // as part of the per-item info box rather than empty void.
-      > .route-panel,
-      > .waypoints-panel
-        flex 1 1 0
-        min-width 0
-        min-height 0
-        background #1a1a1a
-
-      > .route-panel
-        border-right 1px solid #333
-
-      .divider
-        display none
 
   button.icon
     background transparent

@@ -44,19 +44,29 @@ const eleAt = (fixes, point) => {
 // {legs, tps} where each leg is {a:{lon,lat,ele}, b:{lon,lat,ele}} and
 // each tp is the same point shape. Returns null when the solver didn't
 // produce a usable route.
-export const extractRoute = (result, fixes) => {
+//
+// The XContest solver always emits 4 raw legs (START→TP1, TP1→TP2,
+// TP2→TP3, TP3→FINISH). For triangles (`tri`, `fai`) we discard the
+// launch and landing bookends and append a synthetic closing leg
+// TP3→TP1, giving the three legs that define the triangle shape. Free
+// flights (`od`) keep all four legs.
+export const extractRoute = (result, fixes, ruleCode) => {
   const legs = result.scoreInfo && result.scoreInfo.legs
   if (!legs || !legs.length) return null
   const pt = p => ({lon: +p.x, lat: +p.y, ele: eleAt(fixes, p)})
-  const out = {
-    legs: legs.map(l => ({a: pt(l.start), b: pt(l.finish)})),
-    tps:  [],
-  }
-  // Collect unique turnpoint coordinates (each leg endpoint that isn't a
-  // takeoff/landing snap). The solver's `tp` array is the canonical list.
-  if (Array.isArray(result.scoreInfo.tp))
-    out.tps = result.scoreInfo.tp.map(pt)
-  return out
+  const tps = Array.isArray(result.scoreInfo.tp)
+    ? result.scoreInfo.tp.map(pt) : []
+  let outLegs
+  if ((ruleCode == 'tri' || ruleCode == 'fai') && legs.length == 4
+      && 3 <= tps.length) {
+    outLegs = [
+      {a: tps[0], b: tps[1]},
+      {a: tps[1], b: tps[2]},
+      {a: tps[2], b: tps[0]},
+    ]
+  } else
+    outLegs = legs.map(l => ({a: pt(l.start), b: pt(l.finish)}))
+  return {legs: outLegs, tps}
 }
 
 
@@ -69,8 +79,8 @@ export const computeScore = async parsed => {
     icon:     ICON_BY_CODE[rule.code] || 'free',
     name:     rule.name,
     bonus:    rule.multiplier,
-    distance: result.scoreInfo.distance,  // km
-    score:    result.score,                // points
-    route:    extractRoute(result, parsed.fixes || []),
+    distance: result.scoreInfo.distance,
+    score:    result.score,
+    route:    extractRoute(result, parsed.fixes || [], rule.code),
   }
 }

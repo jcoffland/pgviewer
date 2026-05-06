@@ -21,7 +21,7 @@ const KIND_TO_TAB = {
   glide:    'metrics',
   dive:     'metrics',
   routeLeg: 'route',
-  waypoint: 'route',
+  waypoint: 'task',
 }
 
 
@@ -60,6 +60,12 @@ export default {
       collapsedSide:     false,
       collapsedChart:    false,
       isFullscreen:      false,
+      // Track id of the "show only this track" target, or null.
+      // Overrides every track's own `hidden` flag: when set, the
+      // targeted track is shown (even if hidden) and all others are
+      // hidden. Cleared by clicking the same target button again or
+      // by activating the target on a different track.
+      onlyTrackId:       null,
       // null | {state: 'uploading'} | {state: 'ok', url} | {state: 'error', msg}
       shareDialog:       null,
       loadingShare:      false,
@@ -82,8 +88,8 @@ export default {
         thermal:    0,
         glide:      0,
         dive:       0,
-        routeLeg:   0,
-        waypoint:   0,
+        routeLeg:   -1,
+        waypoint:   -1,
         metricKind: null,
       },
       mapType:           this.loadMapPick('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
@@ -112,7 +118,7 @@ export default {
     showThermals()  {return this.activeBottomTab == 'metrics'},
     showGlides()    {return this.activeBottomTab == 'metrics'},
     showDives()     {return this.activeBottomTab == 'metrics'},
-    showWaypoints() {return this.activeBottomTab == 'route'},
+    showWaypoints() {return this.activeBottomTab == 'task'},
 
     // Flights ordered for display per the user's chosen sort key. The
     // raw `flights` array preserves load order (which determines color
@@ -132,6 +138,20 @@ export default {
       }[this.flightSort] || ((a, b) => 0)
       fs.sort(cmp)
       return fs
+    },
+
+    // Flights with `hidden` overridden by the only-this-track state:
+    // when onlyTrackId is set, that track shows (regardless of its
+    // own hidden flag) and every other track is hidden. Used by the
+    // 3D viewer; UI panels keep the raw sortedFlights so their per-
+    // track hide controls reflect the actual user-chosen state.
+    effectiveFlights() {
+      const only = this.onlyTrackId
+      if (only == null) return this.sortedFlights
+      return this.sortedFlights.map(f => markRaw({
+        ...f,
+        hidden: f.id != only,
+      }))
     },
   },
 
@@ -222,12 +242,14 @@ export default {
         const next = remaining[idx] || remaining[remaining.length - 1] || null
         this.selectedFlightId = next ? next.id : null
       }
+      if (this.onlyTrackId == id) this.onlyTrackId = null
       this.clearShareHash()
     },
 
     clearFlights() {
       this.flights          = []
       this.selectedFlightId = null
+      this.onlyTrackId      = null
       this.parseErrors      = []
       this.clearShareHash()
     },
@@ -245,6 +267,12 @@ export default {
     toggleHidden(id) {
       this.flights = this.flights.map(
         f => f.id == id ? markRaw({...f, hidden: !f.hidden}) : f)
+    },
+
+    toggleOnly(id) {
+      // Steal the only-this state to a different track, or clear it
+      // when clicking the currently active one.
+      this.onlyTrackId = this.onlyTrackId == id ? null : id
     },
 
     nextId() {
@@ -367,22 +395,23 @@ export default {
     },
 
     onKeydown(e) {
-      if (this.activeBottomTab != 'metrics') return
-      const tag = e.target && e.target.tagName
-      if (tag == 'INPUT' || tag == 'TEXTAREA' || tag == 'SELECT') return
+      const tab = this.activeBottomTab
+      if (tab != 'metrics' && tab != 'route' && tab != 'task') return
+      const tgt = e.target && e.target.tagName
+      if (tgt == 'INPUT' || tgt == 'TEXTAREA' || tgt == 'SELECT') return
       if (e.target && e.target.isContentEditable) return
       const ARROW_ORBIT_RAD = 15 * Math.PI / 180
-      if (e.key == 'ArrowLeft') {
+      if (e.key == 'ArrowLeft' && tab == 'metrics') {
         this.$refs.globe?.orbitBy(ARROW_ORBIT_RAD)
         e.preventDefault()
-      } else if (e.key == 'ArrowRight') {
+      } else if (e.key == 'ArrowRight' && tab == 'metrics') {
         this.$refs.globe?.orbitBy(-ARROW_ORBIT_RAD)
         e.preventDefault()
-      } else if (e.key == 'ArrowUp') {
-        this._stepMetric(1)
-        e.preventDefault()
-      } else if (e.key == 'ArrowDown') {
-        this._stepMetric(-1)
+      } else if (e.key == 'ArrowUp' || e.key == 'ArrowDown') {
+        const delta = e.key == 'ArrowUp' ? 1 : -1
+        if (tab == 'metrics')    this._stepMetric(delta)
+        else if (tab == 'route') this.$refs.bottomPanel?.stepRoute(delta)
+        else                     this.$refs.bottomPanel?.stepTask(delta)
         e.preventDefault()
       }
     },
@@ -420,56 +449,28 @@ export default {
         this._flyAfter2D(() => this.$refs.globe?.flyToCoords(
           real, eleHint, {clampToGround: true}))
       } else if (kind == 'routeLeg') {
-        // RoutePanel rows are: S (takeoff), T1, L1, T2, L2, ..., Tn,
-        // E (landing). Bookend legs (S→T1 and Tn→E) are NOT rows;
-        // the sequence skips them. So row 0 = S, row 2n = E (where n
-        // = tp count); interior rows 1..2n-1 alternate T/L.
-        //
-        // The points array is takeoff + scoring tps + landing
-        // (length n+2). Row decoding:
-        //   r == 0:        → fly to points[0]            (S)
-        //   r == 2n:       → fly to points[n+1]          (E)
-        //   r odd  (2k+1): → fly to points[k+1]          (T(k+1))
-        //   r even (2k):   → fly to leg points[k]..[k+1] (Lk)
-        //
-        // ele is bumped by the track's geoid offset so the camera
-        // target sits at the same ellipsoidal altitude where the
-        // entities are actually drawn.
-        const route = flight.score?.route
-        if (!route || !route.tps || !route.tps.length) return
-        const off    = t.geoidOffset || 0
-        const wrapTp = p => ({
-          lat: p.lat * Math.PI / 180,
-          lon: p.lon * Math.PI / 180,
-          latDeg: p.lat,
-          lonDeg: p.lon,
-          ele: p.ele + off,
-        })
-        const wrapCoord = c => ({
+        // RoutePanel emits a rich payload (point or leg with full
+        // coords) so we don't have to re-derive point ↔ leg
+        // alignment from a row index. `idx` here is the payload
+        // object from RoutePanel.onRowClick.
+        const off = t.geoidOffset || 0
+        const bump = c => ({
           lat: c.lat, lon: c.lon, latDeg: c.latDeg, lonDeg: c.lonDeg,
           ele: c.ele + off,
         })
-        const points = []
-        if (2 <= t.lat.length) points.push(wrapCoord(t.coord(0)))
-        for (const p of route.tps) points.push(wrapTp(p))
-        if (2 <= t.lat.length)
-          points.push(wrapCoord(t.coord(t.lat.length - 1)))
-        const n = route.tps.length
-        let coords
-        if (idx == 0)            coords = [points[0]]
-        else if (idx == 2 * n)   coords = [points[n + 1]]
-        else if (idx % 2 == 1)   coords = [points[(idx + 1) / 2]]
-        else                     coords = [points[idx / 2],
-                                           points[idx / 2 + 1]]
-        const real = coords.filter(c => c)
-        if (!real.length) return
-        // S and E sit on terrain; their track.ele is orthometric and
-        // would be interpreted ~50m underground by Cesium (ellipsoidal
-        // reference). Clamp to terrain instead. Interior tps and legs
-        // are in-air; their absolute altitude framing is fine.
-        const onGround = idx == 0 || idx == 2 * n
+        let coords, onGround
+        if (idx && idx.type == 'point') {
+          coords = [bump(idx.coord)]
+          // S/E sit on terrain; clamp so they don't end up ~50m
+          // underground (orthometric track.ele vs ellipsoidal Cesium).
+          // Interior turnpoints and leg endpoints are in-air.
+          onGround = idx.kind == 'takeoff' || idx.kind == 'landing'
+        } else if (idx && idx.type == 'leg') {
+          coords   = [bump(idx.a), bump(idx.b)]
+          onGround = false
+        } else return
         this._flyAfter2D(() => this.$refs.globe?.flyToCoords(
-          real, eleHint, {clampToGround: onGround}))
+          coords, eleHint, {clampToGround: onGround}))
       }
     },
 
@@ -565,11 +566,13 @@ export default {
     track-controls.controls(
       :flights='sortedFlights',
       :selected-id='selectedFlightId',
+      :only-track-id='onlyTrackId',
       :collapsed='collapsedSide',
       :parse-errors='parseErrors',
       @files='addFiles',
       @select='selectFlight',
       @toggle-hidden='toggleHidden',
+      @toggle-only='toggleOnly',
       @update:collapsed='collapsedSide = $event',
       @share='createShareLink',
       @clear='clearFlights',
@@ -578,7 +581,7 @@ export default {
     .viewer-area
       globe-viewer.viewer(
         ref='globe',
-        :flights='sortedFlights',
+        :flights='effectiveFlights',
         :selected-id='selectedFlightId',
         :primary-coloring='primaryColoring',
         :show-shadow='showShadow',
@@ -631,6 +634,7 @@ export default {
           info(:size='16')
 
   bottom-panel.chart(
+    ref='bottomPanel',
     :flights='sortedFlights',
     :selected-id='selectedFlightId',
     :collapsed='collapsedChart',

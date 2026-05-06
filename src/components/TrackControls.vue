@@ -1,16 +1,17 @@
 <script>
 import FileDropzone from './FileDropzone.vue'
-import {ChevronLeft, ChevronRight, Share2, Eye, EyeOff, X, Trash2}
+import {ChevronLeft, ChevronRight, Share2, Eye, EyeOff, Target, X, Trash2}
   from 'lucide-vue-next'
 import {TYPE_ICONS} from '../igc/typeIcons.js'
 
 
 export default {
-  components: {FileDropzone, ChevronLeft, ChevronRight, Share2, Eye, EyeOff, X, Trash2},
+  components: {FileDropzone, ChevronLeft, ChevronRight, Share2, Eye, EyeOff, Target, X, Trash2},
 
   props: {
     flights:           {type: Array, required: true},
     selectedId:        {default: null},
+    onlyTrackId:       {default: null},
     collapsed:         Boolean,
     parseErrors:       {type: Array, default: () => []},
   },
@@ -20,6 +21,7 @@ export default {
     'select',
     'remove',
     'toggle-hidden',
+    'toggle-only',
     'files',
     'share',
     'clear',
@@ -195,6 +197,11 @@ export default {
             .swatch(:style='{background: f.color}')
             .name(:title='legendTitle(f)') {{ legendFor(f) }}
             button.icon.row-btn(
+              :class='{active: onlyTrackId == f.id}',
+              :title='onlyTrackId == f.id ? $t("Show all tracks") : $t("Show only this track")',
+              @click.stop='$emit("toggle-only", f.id)')
+              target(:size='14')
+            button.icon.row-btn(
               :title='f.hidden ? $t("Show track") : $t("Hide track")',
               @click.stop='$emit("toggle-hidden", f.id)')
               eye-off(v-if='f.hidden', :size='14')
@@ -234,6 +241,9 @@ export default {
               | {{ pointsStr(selected) }}
               img.type-icon(v-if='typeIcon(selected)', :src='typeIcon(selected)', :alt='typeLabel(selected)')
           .detail-row
+            span.k {{ $t('Bonus') }}
+            span.v(:title='bonusStr(selected)') {{ bonusStr(selected) }}
+          .detail-row
             span.k {{ $t('Airtime') }}
             span.v(:title='durationStr(selected)') {{ durationStr(selected) || '<unknown>' }}
           .detail-row
@@ -260,9 +270,6 @@ export default {
           .detail-row
             span.k {{ $t('Avg speed') }}
             span.v(:title='avgSpeed(selected)') {{ avgSpeed(selected) }}
-          .detail-row
-            span.k {{ $t('Bonus') }}
-            span.v(:title='bonusStr(selected)') {{ bonusStr(selected) }}
           .detail-row
             span.k {{ $t('Comments') }}
             span.v(:title='comments(selected)') {{ comments(selected) }}
@@ -508,6 +515,9 @@ export default {
       display flex
       align-items center
       justify-content center
+
+      &.active
+        color #4af
 
     .row-btn + .row-btn
       margin-left -2px

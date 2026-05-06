@@ -13,7 +13,7 @@ export default {
     selectedId:    {default: null},
     hoverTime:     {type: Number, default: null},
     active:        Boolean,
-    selectedIndex: {type: Number, default: 0},
+    selectedIndex: {type: Number, default: -1},
   },
 
   emits: ['fly-to', 'update:selectedIndex'],
@@ -71,6 +71,7 @@ export default {
     },
 
     selectedRow() {
+      if (this.selectedIndex < 0) return null
       return this.rows[this.selectedIndex] || null
     },
 
@@ -94,6 +95,7 @@ export default {
     flights:      'onFlightsChanged',
     selectedId:   'onFlightsChanged',
     selectedIndex(v) {
+      if (v < 0) return
       this.$nextTick(() => {
         const row = this.$refs.rowEls && this.$refs.rowEls[v]
         if (row) row.scrollIntoView({block: 'nearest'})
@@ -107,13 +109,28 @@ export default {
     },
 
     onFlightsChanged() {
-      if (!this.rows.length) this.setSelected(0)
-      else if (this.rows.length <= this.selectedIndex) this.setSelected(0)
+      // Clamp out-of-range; no auto-select.
+      if (0 <= this.selectedIndex && this.rows.length <= this.selectedIndex)
+        this.setSelected(-1)
     },
 
     onRowClick(r) {
+      // Toggle: click active row → deselect; otherwise select + fly.
+      if (r.row == this.selectedIndex) {
+        this.setSelected(-1)
+        return
+      }
       this.setSelected(r.row)
       this.$emit('fly-to', r.row)
+    },
+
+    step(delta) {
+      const n = this.rows.length
+      if (!n) return
+      const cur0 = this.selectedIndex < 0 ? 0
+        : ((this.selectedIndex + delta) % n + n) % n
+      this.setSelected(cur0)
+      this.$emit('fly-to', cur0)
     },
 
     fmtDeg(rad) {
@@ -134,14 +151,6 @@ export default {
   .empty(v-else-if='!declaration') {{ $t('No task declared') }}
   .empty(v-else-if='!rows.length') {{ $t('No waypoints') }}
   template(v-else)
-    .info
-      .info-title {{ $t('Task') }}
-      .info-row(:title='"Declared task name"')
-        span.k {{ $t('Name') }}
-        span.v {{ taskStats.name }}
-      .info-row(:title='"Sum of all leg distances"')
-        span.k {{ $t('Total dist') }}
-        span.v {{ (taskStats.total / 1000).toFixed(1) }} km
     .list
       button.row(
         v-for='r in rows',
@@ -156,7 +165,14 @@ export default {
           span.idx L{{ r.legIdx + 1 }}
           span.dist {{ (r.dist / 1000).toFixed(1) }}km
           span.brg {{ fmtBrg(r.brg) }}
-    .info(v-if='selectedRow && selectedRow.type == "tp"')
+    .info(v-if='!selectedRow')
+      .info-row(:title='"Declared task name"')
+        span.k {{ $t('Name') }}
+        span.v {{ taskStats.name }}
+      .info-row(:title='"Sum of all leg distances"')
+        span.k {{ $t('Total dist') }}
+        span.v {{ (taskStats.total / 1000).toFixed(1) }} km
+    .info(v-else-if='selectedRow.type == "tp"')
       .info-title {{ $t('Waypoint') }} {{ selectedRow.tpIdx + 1 }}
       .info-row(:title='"Turnpoint name"')
         span.k {{ $t('Name') }}
@@ -173,7 +189,7 @@ export default {
       .info-row(v-if='selectedRow.radius', :title='"Cylinder/observation radius"')
         span.k {{ $t('Radius') }}
         span.v {{ Math.round(selectedRow.radius) }} m
-    .info(v-else-if='selectedRow && selectedRow.type == "leg"')
+    .info(v-else)
       .info-title {{ $t('Leg') }} {{ selectedRow.legIdx + 1 }}
       .info-row(:title='"Starting waypoint"')
         span.k {{ $t('From') }}
@@ -196,6 +212,7 @@ export default {
   flex 1
   min-width 0
   min-height 0
+  background #1a1a1a
 
   .empty
     margin auto
@@ -281,17 +298,12 @@ export default {
       border-right none
 
     .info-title
-      color #888
+      color #ccc
       text-transform uppercase
       letter-spacing 0.5px
-      font-size 11px
-      margin-bottom 4px
-
-    // Leading section header ("TASK"): larger and bold.
-    &:first-of-type .info-title
       font-size 13px
       font-weight 600
-      color #ccc
+      margin-bottom 4px
 
     .info-row
       display flex

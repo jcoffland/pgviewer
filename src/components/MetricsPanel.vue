@@ -144,10 +144,11 @@ export default {
       const ts = this.thermals
       const gs = this.glides
       const ds = this.dives
-      let gainT = 0, peakClimb = 0
+      let gainT = 0, bestAvgClimb = 0
       for (const t of ts) {
         if (0 < t.dz) gainT += t.dz
-        if (Number.isFinite(t.wMax) && peakClimb < t.wMax) peakClimb = t.wMax
+        if (Number.isFinite(t.avgClimb) && bestAvgClimb < t.avgClimb)
+          bestAvgClimb = t.avgClimb
       }
       let glideDist = 0, bestLd = 0
       for (const g of gs) {
@@ -161,7 +162,7 @@ export default {
       }
       return {
         thermalCount: ts.length, glideCount: gs.length, diveCount: ds.length,
-        gainT, peakClimb, glideDist, bestLd, diveDrop, maxSink,
+        gainT, bestAvgClimb, glideDist, bestLd, diveDrop, maxSink,
       }
     },
 
@@ -479,35 +480,6 @@ export default {
   .empty(v-if='!selectedFlight') {{ $t('Select a flight') }}
   .empty(v-else-if='!rows.length') {{ $t('No metrics detected') }}
   template(v-else)
-    .info.global
-      .info-title {{ $t('Track') }}
-      .info-row(:title='"Number of detected thermals"')
-        span.k.kind-thermal {{ $t('Thermals') }}
-        span.v {{ globalStats.thermalCount }}
-      .info-row(:title='"Total altitude gained across all thermals"')
-        span.k {{ $t('Total gain') }}
-        span.v +{{ Math.round(globalStats.gainT) }} m
-      .info-row(:title='"Highest EKF core strength reached"')
-        span.k {{ $t('Peak climb') }}
-        span.v {{ globalStats.peakClimb.toFixed(1) }} m/s
-      .info-row(:title='"Number of glide segments"')
-        span.k.kind-glide {{ $t('Glides') }}
-        span.v {{ globalStats.glideCount }}
-      .info-row(:title='"Total glide distance"')
-        span.k {{ $t('Glide dist') }}
-        span.v {{ (globalStats.glideDist / 1000).toFixed(1) }} km
-      .info-row(:title='"Best glide ratio achieved on any single glide"')
-        span.k {{ $t('Best L/D') }}
-        span.v {{ fmtLd(globalStats.bestLd) }}:1
-      .info-row(:title='"Number of dive segments"')
-        span.k.kind-dive {{ $t('Dives') }}
-        span.v {{ globalStats.diveCount }}
-      .info-row(:title='"Sum of altitude lost across all dives"')
-        span.k {{ $t('Total drop') }}
-        span.v -{{ Math.round(globalStats.diveDrop) }} m
-      .info-row(:title='"Worst sink rate over any single dive"')
-        span.k {{ $t('Max sink') }}
-        span.v {{ globalStats.maxSink.toFixed(1) }} m/s
     .list
       button.row(
         v-for='r in rows',
@@ -521,7 +493,35 @@ export default {
         span.idx {{ rowLabel(r) }}
         span.c1 {{ rowCol1(r) }}
         span.c2 {{ rowCol2(r) }}
-    .info.item(v-if='activeRow && activeRow.kind == "thermal"')
+    .info.global(v-if='!activeRow')
+      .info-row(:title='"Number of detected thermals"')
+        span.k.kind-thermal {{ $t('Thermals') }}
+        span.v {{ globalStats.thermalCount }}
+      .info-row(:title='"Total altitude gained across all thermals"')
+        span.k {{ $t('Total gain') }}
+        span.v +{{ Math.round(globalStats.gainT) }} m
+      .info-row(:title='"Highest average climb rate across any single thermal"')
+        span.k {{ $t('Best avg. climb') }}
+        span.v {{ globalStats.bestAvgClimb.toFixed(1) }} m/s
+      .info-row(:title='"Number of glide segments"')
+        span.k.kind-glide {{ $t('Glides') }}
+        span.v {{ globalStats.glideCount }}
+      .info-row(:title='"Total glide distance"')
+        span.k {{ $t('Glide dist') }}
+        span.v {{ (globalStats.glideDist / 1000).toFixed(1) }} km
+      .info-row(:title='"Best glide ratio achieved on any single glide"')
+        span.k {{ $t('Best glide') }}
+        span.v {{ fmtLd(globalStats.bestLd) }}:1
+      .info-row(:title='"Number of dive segments"')
+        span.k.kind-dive {{ $t('Dives') }}
+        span.v {{ globalStats.diveCount }}
+      .info-row(:title='"Sum of altitude lost across all dives"')
+        span.k {{ $t('Total drop') }}
+        span.v -{{ Math.round(globalStats.diveDrop) }} m
+      .info-row(:title='"Worst sink rate over any single dive"')
+        span.k {{ $t('Best dive') }}
+        span.v {{ globalStats.maxSink.toFixed(1) }} m/s
+    .info.item(v-else-if='activeRow.kind == "thermal"')
       .info-title {{ $t('Thermal') }} {{ activeRow.index + 1 }}
       .info-row(:title='"Altitude at thermal entry"')
         span.k {{ $t('Bottom') }}
@@ -599,10 +599,11 @@ export default {
     .chart-wrap
       .container(ref='container')
     .legend
-      .legend-row(v-for='s in seriesDefs', :key='s.key', :title='s.tip')
-        span.swatch(:style='{background: s.color}')
-        span.k {{ s.label }}
-        span.v {{ hoverValues[s.key] }}
+      template(v-if='activeRow')
+        .legend-row(v-for='s in seriesDefs', :key='s.key', :title='s.tip')
+          span.swatch(:style='{background: s.color}')
+          span.k {{ s.label }}
+          span.v {{ hoverValues[s.key] }}
 </template>
 
 
@@ -612,6 +613,7 @@ export default {
   flex 1
   min-width 0
   min-height 0
+  background #1a1a1a
 
   .empty
     margin auto
@@ -698,6 +700,13 @@ export default {
       grid-template-columns 2.4em 1fr 1fr
       gap 6px
       align-items baseline
+
+      &:focus
+        outline none
+
+      &:focus-visible
+        outline 1px solid #4af
+        outline-offset -1px
 
       .idx
         color #888
