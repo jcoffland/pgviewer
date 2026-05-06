@@ -17,9 +17,9 @@ import {Maximize, Minimize, Crosshair, Settings, Info}
 // Map a 3D layer kind to the bottom-panel tab that owns it. Drives
 // "click on a 3D thermal/glide/etc. → switch tab + select the row".
 const KIND_TO_TAB = {
-  thermal:  'thermals',
-  glide:    'glides',
-  dive:     'dives',
+  thermal:  'metrics',
+  glide:    'metrics',
+  dive:     'metrics',
   routeLeg: 'route',
   waypoint: 'route',
 }
@@ -73,11 +73,12 @@ export default {
       // from these. Defaults to 0 so the first item is always selected
       // when its tab opens.
       selected: {
-        thermal:  0,
-        glide:    0,
-        dive:     0,
-        routeLeg: 0,
-        waypoint: 0,
+        thermal:    0,
+        glide:      0,
+        dive:       0,
+        routeLeg:   0,
+        waypoint:   0,
+        metricKind: 'thermal',
       },
       mapType:          this.loadMapPick('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
       MAP_PROVIDERS,
@@ -100,9 +101,9 @@ export default {
     // exclusive: only the active tab's layer is shown. The Altitude
     // tab has no associated layer.
     showRoute()     {return this.activeBottomTab == 'route'},
-    showThermals()  {return this.activeBottomTab == 'thermals'},
-    showGlides()    {return this.activeBottomTab == 'glides'},
-    showDives()     {return this.activeBottomTab == 'dives'},
+    showThermals()  {return this.activeBottomTab == 'metrics'},
+    showGlides()    {return this.activeBottomTab == 'metrics'},
+    showDives()     {return this.activeBottomTab == 'metrics'},
     showWaypoints() {return this.activeBottomTab == 'route'},
 
     // Flights ordered for display per the user's chosen sort key. The
@@ -287,6 +288,11 @@ export default {
       if (!tab) return
       this.activeBottomTab = tab
       this.selected[kind] = idx
+      // For metric kinds, mirror the click into metricKind so the
+      // unified Metrics list highlights the same row that's white in
+      // the 3D view.
+      if (kind == 'thermal' || kind == 'glide' || kind == 'dive')
+        this.selected.metricKind = kind
     },
 
     onItemDoubleClicked({kind, idx}) {

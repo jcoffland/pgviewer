@@ -191,16 +191,7 @@ const buildAnalysis = (flight, slices, baseColor, kind) => {
     line._role = 'line'
     ents.push(line)
 
-    const dt = t.t[b] - t.t[a]
-    const dz = c1.ele - c0.ele
-    const dp = c0.distanceTo(c1)
-    let label
-    if (kind == 'glide')
-      label = (dp / 1000).toFixed(1) + 'km at ' +
-              (dz < 0 ? (-dp / dz).toFixed(1) : '\u221e') + ':1, ' +
-              (3.6 * dp / dt).toFixed(0) + 'km/h'
-    else
-      label = (-dz).toFixed(0) + 'm at ' + (dz / dt).toFixed(1) + 'm/s'
+    const label = (kind == 'glide' ? 'G' : 'D') + (s + 1)
 
     const marker = new Entity({
       position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele + off),

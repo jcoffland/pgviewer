@@ -1,10 +1,8 @@
 <script>
 import {ChevronUp, ChevronDown} from 'lucide-vue-next'
 import AltitudeChart  from './AltitudeChart.vue'
-import ThermalsPanel  from './ThermalsPanel.vue'
+import MetricsPanel   from './MetricsPanel.vue'
 import RoutePanel     from './RoutePanel.vue'
-import GlidesPanel    from './GlidesPanel.vue'
-import DivesPanel     from './DivesPanel.vue'
 import WaypointsPanel from './WaypointsPanel.vue'
 
 
@@ -13,18 +11,15 @@ import WaypointsPanel from './WaypointsPanel.vue'
 // the panel's collapse state and tab selection; delegates body
 // rendering to per-tab components.
 const TABS = [
-  {id: 'altitude',  label: 'Altitude'},
-  {id: 'route',     label: 'Route'},
-  {id: 'thermals',  label: 'Thermals'},
-  {id: 'glides',    label: 'Glides'},
-  {id: 'dives',     label: 'Dives'},
+  {id: 'altitude', label: 'Altitude'},
+  {id: 'route',    label: 'Route'},
+  {id: 'metrics',  label: 'Metrics'},
 ]
 
 export default {
   components: {
     ChevronUp, ChevronDown,
-    AltitudeChart, ThermalsPanel, RoutePanel, GlidesPanel,
-    DivesPanel, WaypointsPanel,
+    AltitudeChart, MetricsPanel, RoutePanel, WaypointsPanel,
   },
 
   props: {
@@ -50,6 +45,9 @@ export default {
     setTab(tab) {this.$emit('update:activeTab', tab)},
     setSelected(kind, idx) {
       this.$emit('update:selected', {...this.selected, [kind]: idx})
+    },
+    setSelectedMulti(patch) {
+      this.$emit('update:selected', {...this.selected, ...patch})
     },
     flyTo(kind, idx) {
       this.$emit('fly-to-item', {kind, idx})
@@ -100,34 +98,16 @@ export default {
         :selected-index='selected.waypoint',
         @update:selected-index='setSelected("waypoint", $event)',
         @fly-to='flyTo("waypoint", $event)')
-    thermals-panel(
-      v-show='activeTab == "thermals"',
+    metrics-panel(
+      v-show='activeTab == "metrics"',
       :flights='flights',
       :selected-id='selectedId',
       :hover-time='hoverTime',
-      :active='activeTab == "thermals" && !collapsed',
-      :selected-index='selected.thermal',
-      @update:selected-index='setSelected("thermal", $event)',
+      :active='activeTab == "metrics" && !collapsed',
+      :selected='selected',
+      @update:selected='setSelectedMulti($event)',
       @hover='onHover',
-      @fly-to='flyTo("thermal", $event)')
-    glides-panel(
-      v-show='activeTab == "glides"',
-      :flights='flights',
-      :selected-id='selectedId',
-      :hover-time='hoverTime',
-      :active='activeTab == "glides" && !collapsed',
-      :selected-index='selected.glide',
-      @update:selected-index='setSelected("glide", $event)',
-      @fly-to='flyTo("glide", $event)')
-    dives-panel(
-      v-show='activeTab == "dives"',
-      :flights='flights',
-      :selected-id='selectedId',
-      :hover-time='hoverTime',
-      :active='activeTab == "dives" && !collapsed',
-      :selected-index='selected.dive',
-      @update:selected-index='setSelected("dive", $event)',
-      @fly-to='flyTo("dive", $event)')
+      @fly-to='flyTo($event.kind, $event.idx)')
 </template>
 
 
