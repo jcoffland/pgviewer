@@ -14,6 +14,17 @@ import {Maximize, Minimize, Crosshair, Settings, Info}
   from 'lucide-vue-next'
 
 
+// Map a 3D layer kind to the bottom-panel tab that owns it. Drives
+// "click on a 3D thermal/glide/etc. → switch tab + select the row".
+const KIND_TO_TAB = {
+  thermal:  'thermals',
+  glide:    'glides',
+  dive:     'dives',
+  routeLeg: 'route',
+  waypoint: 'waypoints',
+}
+
+
 // Hash prefix for the share URL. Bumping this lets us evolve the format.
 const SHARE_HASH_PREFIX = '#v1='
 
@@ -56,8 +67,18 @@ export default {
       selectedFlightId: null,
       primaryColoring:  'climb',
       colorings:        COLORINGS,
-      activeBottomTab:  'altitude',  // 'altitude' | 'thermals'
-      selectedThermalIdx: 0,         // index of selected thermal in panel
+      activeBottomTab:  'altitude',
+      // Selected item index per layer kind; rows in the corresponding
+      // bottom-panel tab and color-highlights in the 3D view both read
+      // from these. Defaults to 0 so the first item is always selected
+      // when its tab opens.
+      selected: {
+        thermal:  0,
+        glide:    0,
+        dive:     0,
+        routeLeg: 0,
+        waypoint: 0,
+      },
       mapType:          this.loadMapPick('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
       MAP_PROVIDERS,
       MAP_PROVIDERS_LIST,
@@ -238,42 +259,66 @@ export default {
       this.$refs.globe?.flyToHover()
     },
 
+    // Wrap a fly call so we exit 2D mode first if needed. The mode2D
+    // watcher in GlobeViewer triggers its own flyToAll, so we defer the
+    // requested fly by a tick so it wins.
+    _flyAfter2D(fn) {
+      const wasIn2D = this.mode2D
+      if (wasIn2D) this.mode2D = false
+      if (wasIn2D) this.$nextTick(fn)
+      else fn()
+    },
+
+    // Fly to a thermal segment of the selected flight. Triggered from
+    // _flyToItem when kind == 'thermal'. Uses GlobeViewer's
+    // thermal-aware framing (cylinder bbox).
     flyToThermal(range) {
       const flight = this.flights.find(f => f.id == this.selectedFlightId)
       if (!flight) return
-      // 3D view shows the column's vertical structure properly; if the
-      // user is in 2D, switch back automatically before flying. The
-      // mode2D watcher in GlobeViewer triggers a flyToAll, so we wait
-      // a tick before issuing our flyToThermal so it wins.
-      const wasIn2D = this.mode2D
-      if (wasIn2D) this.mode2D = false
-      const fly = () => this.$refs.globe?.flyToThermal(
-        flight, [range.a, range.b])
-      if (wasIn2D) this.$nextTick(fly)
-      else fly()
+      this._flyAfter2D(() => this.$refs.globe?.flyToThermal(
+        flight, [range.a, range.b]))
     },
 
-    onSelectThermal(th) {
-      // Currently a no-op: ThermalsPanel uses v-model:selectedThermalIndex
-      // which already syncs selectedThermalIdx. The select-thermal event
-      // is kept for consumers that may want the full thermal record.
+    // Map a layer kind to the bottom-panel tab and the per-kind flyTo.
+    // Used by 3D click handlers to route picks back to the right tab.
+
+    onItemClicked({kind, idx}) {
+      const tab = KIND_TO_TAB[kind]
+      if (!tab) return
+      this.activeBottomTab = tab
+      this.selected[kind] = idx
     },
 
-    onThermalClicked(idx) {
-      // 3D bar/label click → switch to Thermals tab and select.
-      this.activeBottomTab = 'thermals'
-      this.selectedThermalIdx = idx
+    onItemDoubleClicked({kind, idx}) {
+      this.onItemClicked({kind, idx})
+      this._flyToItem(kind, idx)
     },
 
-    onThermalDoubleClicked(idx) {
-      // 3D center-line double-click → select + fly.
-      this.activeBottomTab = 'thermals'
-      this.selectedThermalIdx = idx
+    _flyToItem(kind, idx) {
       const flight = this.flights.find(f => f.id == this.selectedFlightId)
       if (!flight) return
-      const seg = flight.track.thermals?.[idx]
-      if (!seg) return
-      this.flyToThermal({a: seg[0], b: seg[1]})
+      const t = flight.track
+      if (kind == 'thermal') {
+        const seg = t.thermals?.[idx]
+        if (seg) this.flyToThermal({a: seg[0], b: seg[1]})
+      } else if (kind == 'glide' || kind == 'dive') {
+        const seg = (kind == 'glide' ? t.glides : t.dives)?.[idx]
+        if (!seg) return
+        this._flyAfter2D(() => this.$refs.globe?.flyToFixRange(
+          flight, [seg[0], seg[1]]))
+      } else if (kind == 'routeLeg') {
+        const decl = t.declaration
+        if (!decl || !decl.tps || decl.tps.length < 2) return
+        const a = decl.tps[idx]
+        const b = decl.tps[idx + 1]
+        if (!a || !b) return
+        this._flyAfter2D(() => this.$refs.globe?.flyToCoords(
+          [a.coord, b.coord]))
+      } else if (kind == 'waypoint') {
+        const tp = t.declaration?.tps?.[idx]
+        if (!tp) return
+        this._flyAfter2D(() => this.$refs.globe?.flyToCoords([tp.coord]))
+      }
     },
 
     onTerrainReady({id, heights}) {
@@ -394,10 +439,10 @@ export default {
         :show-empty='!loadingShare',
         :mode2-d='mode2D',
         :map-type='mapType',
-        :selected-thermal-idx='selectedThermalIdx',
+        :selected='selected',
         @terrain-ready='onTerrainReady',
-        @thermal-clicked='onThermalClicked',
-        @thermal-double-clicked='onThermalDoubleClicked')
+        @item-clicked='onItemClicked',
+        @item-double-clicked='onItemDoubleClicked')
       .viewer-buttons
         .lang-selector
           button.icon(:title='"Language"', @click='langOpen = !langOpen')
@@ -438,14 +483,13 @@ export default {
     :collapsed='collapsedChart',
     :hover-time='hoverTime',
     :active-tab='activeBottomTab',
-    :selected-thermal-index='selectedThermalIdx',
+    :selected='selected',
     @update:collapsed='collapsedChart = $event',
     @update:active-tab='activeBottomTab = $event',
-    @update:selected-thermal-index='selectedThermalIdx = $event',
+    @update:selected='selected = $event',
     @hover='hoverTime = $event',
     @zoom-to-fit='zoomToHover',
-    @fly-to-thermal='flyToThermal',
-    @select-thermal='onSelectThermal')
+    @fly-to-item='_flyToItem($event.kind, $event.idx)')
 
   .modal-overlay(v-if='aboutOpen', @click.self='aboutOpen = false')
     .modal.about-modal

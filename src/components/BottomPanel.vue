@@ -13,8 +13,8 @@ import WaypointsPanel from './WaypointsPanel.vue'
 // the panel's collapse state and tab selection; delegates body
 // rendering to per-tab components.
 const TABS = [
-  {id: 'route',     label: 'Route'},
   {id: 'altitude',  label: 'Altitude'},
+  {id: 'route',     label: 'Route'},
   {id: 'thermals',  label: 'Thermals'},
   {id: 'glides',    label: 'Glides'},
   {id: 'dives',     label: 'Dives'},
@@ -30,16 +30,16 @@ export default {
 
   props: {
     flights:    {type: Array, required: true},
-    selectedId:           {default: null},
-    collapsed:            Boolean,
-    hoverTime:            {type: Number, default: null},
-    activeTab:            {type: String, default: 'altitude'},
-    selectedThermalIndex: {type: Number, default: 0},
+    selectedId: {default: null},
+    collapsed:  Boolean,
+    hoverTime:  {type: Number, default: null},
+    activeTab:  {type: String, default: 'altitude'},
+    selected:   {type: Object, required: true},  // {thermal, glide, dive, routeLeg, waypoint}
   },
 
   emits: ['hover', 'update:collapsed', 'update:activeTab',
-          'update:selectedThermalIndex',
-          'zoom-to-fit', 'fly-to-thermal', 'select-thermal'],
+          'update:selected',
+          'zoom-to-fit', 'fly-to-item'],
 
   data() {
     return {TABS}
@@ -49,6 +49,12 @@ export default {
     onHover(t)  {this.$emit('hover', t)},
     onZoom()    {this.$emit('zoom-to-fit')},
     setTab(tab) {this.$emit('update:activeTab', tab)},
+    setSelected(kind, idx) {
+      this.$emit('update:selected', {...this.selected, [kind]: idx})
+    },
+    flyTo(kind, idx) {
+      this.$emit('fly-to-item', {kind, idx})
+    },
   },
 }
 </script>
@@ -69,12 +75,6 @@ export default {
       chevron-up(v-if='collapsed', :size='16')
       chevron-down(v-else, :size='16')
   .body(v-show='!collapsed')
-    route-panel(
-      v-show='activeTab == "route"',
-      :flights='flights',
-      :selected-id='selectedId',
-      :hover-time='hoverTime',
-      :active='activeTab == "route" && !collapsed')
     altitude-chart(
       v-show='activeTab == "altitude"',
       :flights='flights',
@@ -83,35 +83,52 @@ export default {
       :active='activeTab == "altitude" && !collapsed',
       @hover='onHover',
       @zoom-to-fit='onZoom')
+    route-panel(
+      v-show='activeTab == "route"',
+      :flights='flights',
+      :selected-id='selectedId',
+      :hover-time='hoverTime',
+      :active='activeTab == "route" && !collapsed',
+      :selected-index='selected.routeLeg',
+      @update:selected-index='setSelected("routeLeg", $event)',
+      @fly-to='flyTo("routeLeg", $event)')
     thermals-panel(
       v-show='activeTab == "thermals"',
       :flights='flights',
       :selected-id='selectedId',
       :hover-time='hoverTime',
       :active='activeTab == "thermals" && !collapsed',
-      :selected-index='selectedThermalIndex',
-      @update:selected-index='$emit("update:selectedThermalIndex", $event)',
+      :selected-index='selected.thermal',
+      @update:selected-index='setSelected("thermal", $event)',
       @hover='onHover',
-      @fly-to-thermal='$emit("fly-to-thermal", $event)',
-      @select-thermal='$emit("select-thermal", $event)')
+      @fly-to='flyTo("thermal", $event)')
     glides-panel(
       v-show='activeTab == "glides"',
       :flights='flights',
       :selected-id='selectedId',
       :hover-time='hoverTime',
-      :active='activeTab == "glides" && !collapsed')
+      :active='activeTab == "glides" && !collapsed',
+      :selected-index='selected.glide',
+      @update:selected-index='setSelected("glide", $event)',
+      @fly-to='flyTo("glide", $event)')
     dives-panel(
       v-show='activeTab == "dives"',
       :flights='flights',
       :selected-id='selectedId',
       :hover-time='hoverTime',
-      :active='activeTab == "dives" && !collapsed')
+      :active='activeTab == "dives" && !collapsed',
+      :selected-index='selected.dive',
+      @update:selected-index='setSelected("dive", $event)',
+      @fly-to='flyTo("dive", $event)')
     waypoints-panel(
       v-show='activeTab == "waypoints"',
       :flights='flights',
       :selected-id='selectedId',
       :hover-time='hoverTime',
-      :active='activeTab == "waypoints" && !collapsed')
+      :active='activeTab == "waypoints" && !collapsed',
+      :selected-index='selected.waypoint',
+      @update:selected-index='setSelected("waypoint", $event)',
+      @fly-to='flyTo("waypoint", $event)')
 </template>
 
 

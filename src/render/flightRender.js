@@ -155,30 +155,36 @@ const buildTrackCollection = (flight, key, scale) => {
 
 // ---------- entity-based decoration -----------------------------------
 
-const buildAnalysis = (flight, slices, color, kind) => {
-  if (!flight.track.elevationData || !slices.length) return []
-  const t   = flight.track
-  const out = []
+// Build glide / dive segment entities. Per segment: a line + a midpoint
+// marker with a stats label. All entities tagged with _kind/_idx.
+// The line's selection color is white; default is the base color
+// (GLIDE_COLOR or DIVE_COLOR). Returns {flat, byIndex}.
+const buildAnalysis = (flight, slices, baseColor, kind) => {
+  const out = {flat: [], byIndex: []}
+  if (!flight.track.elevationData || !slices.length) return out
+  const t = flight.track
 
-  for (const [a, b] of slices) {
+  for (let s = 0; s < slices.length; s++) {
+    const [a, b] = slices[s]
     const c0  = t.coord(a)
     const c1  = t.coord(b)
     const mid = c0.halfwayTo(c1)
+    const ents = []
 
-    out.push(new Entity({
+    const line = new Entity({
       polyline: {
         positions: Cartesian3.fromDegreesArrayHeights([
           c0.lonDeg, c0.latDeg, c0.ele,
           c1.lonDeg, c1.latDeg, c1.ele,
         ]),
         width:    ANALYSIS_WIDTH,
-        material: color,
+        material: baseColor,
       },
-    }))
-
-    // Thermals show only the line (cylinders carry the visual stats);
-    // glides/dives also draw a midpoint marker with a stats label.
-    if (kind == 'thermal') continue
+    })
+    line._kind = kind
+    line._idx  = s
+    line._role = 'line'
+    ents.push(line)
 
     const dt = t.t[b] - t.t[a]
     const dz = c1.ele - c0.ele
@@ -191,11 +197,11 @@ const buildAnalysis = (flight, slices, color, kind) => {
     else
       label = (-dz).toFixed(0) + 'm at ' + (dz / dt).toFixed(1) + 'm/s'
 
-    out.push(new Entity({
+    const marker = new Entity({
       position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele),
       point: {
         pixelSize:    6,
-        color,
+        color:        baseColor,
         outlineColor: Color.BLACK,
         outlineWidth: 1,
       },
@@ -210,9 +216,30 @@ const buildAnalysis = (flight, slices, color, kind) => {
         showBackground:  true,
         backgroundColor: Color.BLACK.withAlpha(0.6),
       },
-    }))
+    })
+    marker._kind = kind
+    marker._idx  = s
+    marker._role = 'marker'
+    ents.push(marker)
+
+    out.byIndex.push(ents)
+    for (const e of ents) out.flat.push(e)
   }
   return out
+}
+
+
+// Mutate line/marker colors for a glide/dive group: white if selected,
+// base color otherwise. Labels unaffected.
+const applyAnalysisColors = (byIndex, baseColor, selectedIdx) => {
+  for (let s = 0; s < byIndex.length; s++) {
+    const isSel = s == selectedIdx
+    const lineColor = isSel ? Color.WHITE : baseColor
+    for (const e of byIndex[s]) {
+      if (e._role == 'line')        e.polyline.material = lineColor
+      else if (e._role == 'marker') e.point.color       = lineColor
+    }
+  }
 }
 
 
@@ -224,9 +251,8 @@ const buildAnalysis = (flight, slices, color, kind) => {
 //     i.e. the column's true axis (skewed if the thermal advected with
 //     wind during the climb). Clickable; double-click flies to it.
 //   - "T#" label at the segment midpoint.
-// All entities carry `thermalIdx` for the picker and `thermalRole`
-// ('dot' | 'center' | 'label') for color mutation. The center-line
-// entity additionally carries `thermalCenterLine = true`.
+// All entities carry the standard pick tags `_kind` and `_idx`, plus
+// a private `_role` for color mutation.
 const THERMAL_LINE_BLACK     = Color.fromCssColorString('#000000')
 const THERMAL_LINE_WHITE     = Color.WHITE
 const CENTER_LINE_WIDTH      = 5
@@ -259,8 +285,9 @@ const buildThermalLines = flight => {
           outlineWidth: 1,
         },
       })
-      dot.thermalIdx  = s
-      dot.thermalRole = 'dot'
+      dot._kind = 'thermal'
+      dot._idx  = s
+      dot._role = 'dot'
       ents.push(dot)
     }
 
@@ -280,9 +307,9 @@ const buildThermalLines = flight => {
           material: THERMAL_LINE_BLACK,
         },
       })
-      center.thermalIdx        = s
-      center.thermalRole       = 'center'
-      center.thermalCenterLine = true   // marker for double-click flyTo
+      center._kind = 'thermal'
+      center._idx  = s
+      center._role = 'center'
       ents.push(center)
     }
 
@@ -300,8 +327,9 @@ const buildThermalLines = flight => {
         backgroundColor: Color.BLACK.withAlpha(0.6),
       },
     })
-    label.thermalIdx  = s
-    label.thermalRole = 'label'
+    label._kind = 'thermal'
+    label._idx  = s
+    label._role = 'label'
     ents.push(label)
 
     out.byIndex.push(ents)
@@ -319,10 +347,10 @@ const applyThermalColors = (byIndex, selectedIdx) => {
     const lineColor  = isSel ? THERMAL_LINE_WHITE : THERMAL_LINE_BLACK
     const dotOutline = isSel ? Color.BLACK        : Color.WHITE
     for (const e of byIndex[s]) {
-      if (e.thermalRole == 'dot') {
+      if (e._role == 'dot') {
         e.point.color        = lineColor
         e.point.outlineColor = dotOutline
-      } else if (e.thermalRole == 'center') {
+      } else if (e._role == 'center') {
         e.polyline.material = lineColor
       }
     }
@@ -562,10 +590,10 @@ const buildThermalCylinders = (flight, scales) => {
       const rgba = climbScale.color(W)
       instances.push(new GeometryInstance({
         geometry:   geom,
-        // `id` becomes picked.id; same shape as the line/dot/label
-        // entities so the existing pick handler treats cylinder hits
-        // identically (single-click selects, double-click ignored).
-        id:         {thermalIdx: s},
+        // `id` becomes picked.id; uses the standard pick tags so the
+        // existing pick handler treats cylinder hits identically to
+        // line/dot/label hits.
+        id:         {_kind: 'thermal', _idx: s},
         attributes: {
           color: ColorGeometryInstanceAttribute.fromColor(
             new Color(rgba[0], rgba[1], rgba[2], CYLINDER_ALPHA)),
@@ -702,8 +730,6 @@ const buildRoute = flight => {
 // only its track polylines.
 const ENTITY_BUILDERS = {
   shadowWall: f => buildShadowWall(f),
-  glides:     f => buildAnalysis(f, f.track.glides, GLIDE_COLOR, 'glide'),
-  dives:      f => buildAnalysis(f, f.track.dives,  DIVE_COLOR,  'dive'),
   task:       f => buildTask(f),
   route:      f => buildRoute(f),
 }
@@ -719,8 +745,16 @@ export class FlightLayer {
     this.scales = scales
     this.coloringKey = coloringKey
     this.viewer = null
-    this.selectedThermal = -1   // -1 = none; index of selected thermal segment
-    this.thermalByIndex  = []   // [s] -> entity[] for thermal s, set on build
+    // Per-kind selected index. -1 means nothing selected for that kind.
+    // Updated via setSelected({thermal, glide, dive, routeLeg, waypoint}).
+    this.selected = {
+      thermal: -1, glide: -1, dive: -1, routeLeg: -1, waypoint: -1,
+    }
+    // Per-kind entity[][] for color mutation. Filled in _ensure when
+    // each group is first built.
+    this.thermalByIndex = []
+    this.glideByIndex   = []
+    this.diveByIndex    = []
 
     this.trackColl = coloringKey == 'hidden'
       ? new PolylineCollection()
@@ -785,17 +819,30 @@ export class FlightLayer {
   }
 
 
-  // Build a group lazily and add to viewer if attached. The thermals
-  // group is special: its builder returns a per-thermal index map used
-  // for color mutation, and we apply current selection/hover colors
-  // immediately after building.
+  // Build a group lazily and add to viewer if attached. Thermals,
+  // glides, and dives use builders that return {flat, byIndex}; we
+  // cache the byIndex array (per-item entity lists) on the layer for
+  // setSelected to mutate later, and apply the current selection
+  // colors immediately. Other groups return a plain Entity[].
   _ensure(group) {
     if (this.entityGroups[group]) return this.entityGroups[group]
     let ents
     if (group == 'thermals') {
       const built = buildThermalLines(this.flight)
       this.thermalByIndex = built.byIndex
-      applyThermalColors(built.byIndex, this.selectedThermal)
+      applyThermalColors(built.byIndex, this.selected.thermal)
+      ents = built.flat
+    } else if (group == 'glides') {
+      const built = buildAnalysis(this.flight, this.flight.track.glides,
+                                  GLIDE_COLOR, 'glide')
+      this.glideByIndex = built.byIndex
+      applyAnalysisColors(built.byIndex, GLIDE_COLOR, this.selected.glide)
+      ents = built.flat
+    } else if (group == 'dives') {
+      const built = buildAnalysis(this.flight, this.flight.track.dives,
+                                  DIVE_COLOR, 'dive')
+      this.diveByIndex = built.byIndex
+      applyAnalysisColors(built.byIndex, DIVE_COLOR, this.selected.dive)
       ents = built.flat
     } else
       ents = ENTITY_BUILDERS[group](this.flight)
@@ -813,6 +860,8 @@ export class FlightLayer {
     if (this.viewer) for (const e of ents) this.viewer.entities.remove(e)
     this.entityGroups[group] = null
     if (group == 'thermals') this.thermalByIndex = []
+    else if (group == 'glides') this.glideByIndex = []
+    else if (group == 'dives')  this.diveByIndex  = []
   }
 
 
@@ -853,13 +902,25 @@ export class FlightLayer {
   }
 
 
-  // Update the selection. Cheap: mutates colors of existing entities
-  // in place, no rebuild. Cylinders are unaffected (they're colored by
-  // climb strength).
-  setSelectedThermal(idx) {
-    if (this.selectedThermal == idx) return
-    this.selectedThermal = idx
-    applyThermalColors(this.thermalByIndex, this.selectedThermal)
+  // Update per-kind selection. Cheap: mutates colors of existing
+  // entities in place, no rebuild. Cylinders are unaffected (they're
+  // colored by climb strength). Route/waypoint highlighting in 3D not
+  // yet implemented; selection state is still tracked for the panels.
+  setSelected(sel) {
+    if (sel.thermal != this.selected.thermal) {
+      this.selected.thermal = sel.thermal
+      applyThermalColors(this.thermalByIndex, this.selected.thermal)
+    }
+    if (sel.glide != this.selected.glide) {
+      this.selected.glide = sel.glide
+      applyAnalysisColors(this.glideByIndex, GLIDE_COLOR, this.selected.glide)
+    }
+    if (sel.dive != this.selected.dive) {
+      this.selected.dive = sel.dive
+      applyAnalysisColors(this.diveByIndex, DIVE_COLOR, this.selected.dive)
+    }
+    this.selected.routeLeg = sel.routeLeg
+    this.selected.waypoint = sel.waypoint
   }
 
 

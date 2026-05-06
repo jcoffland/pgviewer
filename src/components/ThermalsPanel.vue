@@ -21,8 +21,7 @@ export default {
     selectedIndex: {type: Number, default: 0},
   },
 
-  emits: ['hover', 'fly-to-thermal', 'select-thermal',
-          'update:selectedIndex'],
+  emits: ['hover', 'fly-to', 'update:selectedIndex'],
 
   data() {
     return {
@@ -143,7 +142,6 @@ export default {
     selectedId: 'onFlightsChanged',
     selectedIndex(v) {
       this.rebuild()
-      this.$emit('select-thermal', this.thermals[v] || null)
       this.$nextTick(() => {
         const row = this.$refs.rows && this.$refs.rows[v]
         if (row) row.scrollIntoView({block: 'nearest'})
@@ -162,13 +160,11 @@ export default {
       if (!this.thermals.length) this.setSelected(0)
       else if (this.thermals.length <= this.selectedIndex) this.setSelected(0)
       this.rebuild()
-      this.$emit('select-thermal',
-                 this.thermals[this.selectedIndex] || null)
     },
 
     onRowClick(th) {
       this.setSelected(th.index)
-      this.$emit('fly-to-thermal', {a: th.a, b: th.b})
+      this.$emit('fly-to', th.index)
     },
 
     fmtSec(s) {

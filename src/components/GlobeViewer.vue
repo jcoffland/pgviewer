@@ -69,6 +69,13 @@ export const MAP_PROVIDERS = {
 export const MAP_PROVIDERS_LIST = ['satellite', 'topo', 'osm']
 
 
+// All-deselected selection map. Passed to non-selected flights' layers
+// so they don't show any item-highlight.
+const EMPTY_SELECTION = {
+  thermal: -1, glide: -1, dive: -1, routeLeg: -1, waypoint: -1,
+}
+
+
 export default {
   props: {
     flights:           {type: Array, required: true},
@@ -84,10 +91,10 @@ export default {
     showEmpty:         {type: Boolean, default: true},
     mode2D:            Boolean,
     mapType:           {type: String, default: 'satellite'},
-    selectedThermalIdx: {type: Number, default: -1},
+    selected:          {type: Object, default: () => ({})},
   },
 
-  emits: ['terrain-ready', 'thermal-clicked', 'thermal-double-clicked'],
+  emits: ['terrain-ready', 'item-clicked', 'item-double-clicked'],
 
   data() {
     return {
@@ -156,19 +163,20 @@ export default {
     this.viewer.screenSpaceEventHandler.removeInputAction(
       ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
 
-    // Picking: a left-click on any thermal-tagged entity (line, center
-    // line, dot, T# label, or cylinder band) selects that thermal in
-    // the Thermals panel. A double-click on the same flies to it.
+    // Picking: a left-click on any tagged entity selects the
+    // corresponding item in the relevant tab; double-click also flies
+    // to it. Tagging is uniform: each interactive entity carries
+    // `_kind` (e.g. 'thermal' | 'glide' | ...) and `_idx`.
     this.pickHandler = new ScreenSpaceEventHandler(this.viewer.scene.canvas)
     this.pickHandler.setInputAction(e => {
-      const idx = this._pickThermalIdx(e.position)
-      if (idx == null) return
-      this.$emit('thermal-clicked', idx)
+      const item = this._pickItem(e.position)
+      if (!item) return
+      this.$emit('item-clicked', item)
     }, ScreenSpaceEventType.LEFT_CLICK)
     this.pickHandler.setInputAction(e => {
-      const idx = this._pickThermalIdx(e.position)
-      if (idx == null) return
-      this.$emit('thermal-double-clicked', idx)
+      const item = this._pickItem(e.position)
+      if (!item) return
+      this.$emit('item-double-clicked', item)
     }, ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
   },
 
@@ -190,7 +198,7 @@ export default {
     hoverTime:         'syncHover',
     mode2D:            'applySceneMode',
     mapType:           'applyMapProvider',
-    selectedThermalIdx: 'syncSelectedThermal',
+    selected:          {handler: 'syncSelected', deep: true},
   },
 
   methods: {
@@ -409,9 +417,9 @@ export default {
         const isSelected = f.id == this.selectedId
         layer.setTrackVisible(!f.hidden)
         layer.setShadowVisible(isSelected && this.showShadow && !this.mode2D)
-        // Update each layer's selected-thermal index BEFORE building the
-        // thermals group so the colors are right on first render.
-        layer.selectedThermal = isSelected ? this.selectedThermalIdx : -1
+        // Push selection BEFORE building the thermals group so the
+        // colors are right on first render.
+        layer.setSelected(isSelected ? this.selected : EMPTY_SELECTION)
         for (const [flag, group] of Object.entries(TOGGLE_MAP))
           layer.setEntityGroupVisible(group, isSelected && this[flag])
         for (const [flag, group] of Object.entries(PRIM_TOGGLE_MAP))
@@ -419,27 +427,31 @@ export default {
       }
     },
 
-    // Push the current thermal selection into all layers; rebuilds only
-    // the thermal-line entities of each layer.
-    syncSelectedThermal() {
+    // Push the per-kind selection map into the selected flight's
+    // FlightLayer; mutates colors of existing entities (no rebuilds).
+    syncSelected() {
       for (const f of this.flights) {
         const layer = this.layers.get(f.id)
         if (!layer) continue
-        const idx = f.id == this.selectedId ? this.selectedThermalIdx : -1
-        layer.setSelectedThermal(idx)
+        layer.setSelected(f.id == this.selectedId
+          ? this.selected
+          : EMPTY_SELECTION)
       }
     },
 
-    // Walk the pick result for a screen position and return the
-    // thermalIdx of whatever's under the cursor (line, center line,
-    // dot, label, or cylinder band), or null.
-    _pickThermalIdx(pos) {
+    // Walk the pick result for a screen position and return
+    // {kind, idx} of whatever's under the cursor, or null. Looks for
+    // `_kind` and `_idx` on the entity (or on the GeometryInstance
+    // `id` for cylinder bands).
+    _pickItem(pos) {
       if (!pos) return null
       const picked = this.viewer.scene.pick(pos)
       if (!picked) return null
       const id = picked.id
-      if (!id || typeof id.thermalIdx != 'number') return null
-      return id.thermalIdx
+      if (!id) return null
+      if (typeof id._kind == 'string' && typeof id._idx == 'number')
+        return {kind: id._kind, idx: id._idx}
+      return null
     },
 
     flyToLayers(layers) {
@@ -572,6 +584,22 @@ export default {
     },
 
 
+    // Sample the pilot's track over fix range [a, b] into Cartesian3
+    // points, ~64 evenly spaced. Used by all flyTo* methods that frame
+    // a slice of the flight.
+    _trackPoints(flight, a, b) {
+      const t = flight.track
+      const points = []
+      const stride = Math.max(1, Math.floor((b - a + 1) / 64))
+      for (let i = a; i <= b; i += stride) {
+        const lonDeg = t.lon[i] * 180 / Math.PI
+        const latDeg = t.lat[i] * 180 / Math.PI
+        points.push(Cartesian3.fromDegrees(lonDeg, latDeg, t.ele[i]))
+      }
+      return points
+    },
+
+
     // Fit a thermal segment [a, b] of the given flight in the camera
     // view. Sampled points: pilot fixes inside the segment plus the 8
     // corners of the thermal cylinders' lat/lon/ele bounding box, so
@@ -582,13 +610,7 @@ export default {
       if (!flight || !range) return
       const [a, b] = range
       const t = flight.track
-      const points = []
-      const stride = Math.max(1, Math.floor((b - a + 1) / 64))
-      for (let i = a; i <= b; i += stride) {
-        const lonDeg = t.lon[i] * 180 / Math.PI
-        const latDeg = t.lat[i] * 180 / Math.PI
-        points.push(Cartesian3.fromDegrees(lonDeg, latDeg, t.ele[i]))
-      }
+      const points = this._trackPoints(flight, a, b)
       // Cylinder bbox: walk fixes with valid core data, accumulate
       // (coreLon ± r, coreLat ± r, ele) bounds, push 8 corners.
       const R_E = 6371000
@@ -624,6 +646,33 @@ export default {
                 lo * toDeg, la * toDeg, el))
       }
       this.flyToPoints(points, 0, 1.6)
+    },
+
+
+    // Fit a generic fix range [a, b] (glide / dive segment). No
+    // cylinder augmentation; just frame the pilot track with a small
+    // extra margin so the line isn't clipped at the edges.
+    flyToFixRange(flight, range) {
+      if (!flight || !range) return
+      const points = this._trackPoints(flight, range[0], range[1])
+      this.flyToPoints(points, null, 1.2)
+    },
+
+
+    // Frame an array of Coord objects (lat/lon in radians). Used for
+    // waypoints and route legs where there's no underlying fix range.
+    // Altitude is forced to 0 to match how task turnpoints are drawn
+    // (on the ground plane). Coords at the null island (lat == 0 &&
+    // lon == 0) are filtered out — these are sentinels for "no
+    // turnpoint declared" in IGC C-records and would otherwise pull
+    // the camera to mid-Atlantic.
+    flyToCoords(coords) {
+      if (!coords || !coords.length) return
+      const real = coords.filter(c => c.lat != 0 || c.lon != 0)
+      if (!real.length) return
+      const points = real.map(c => Cartesian3.fromDegrees(
+        c.lonDeg, c.latDeg, 0))
+      this.flyToPoints(points, null, 1.2)
     },
 
     // Fit a set of 3D points in the camera view at fixed pitch -45°.
