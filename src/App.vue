@@ -85,9 +85,9 @@ export default {
       // active in the unified Metrics list. Per-kind indices stay at
       // 0 as a fallback when the user later selects from that kind.
       selected: {
-        thermal:    0,
-        glide:      0,
-        dive:       0,
+        thermal:    -1,
+        glide:      -1,
+        dive:       -1,
         routeLeg:   -1,
         waypoint:   -1,
         metricKind: null,

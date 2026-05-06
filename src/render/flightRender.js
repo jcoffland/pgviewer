@@ -253,15 +253,26 @@ const THERMAL_LINE_BLACK     = Color.fromCssColorString('#000000')
 const THERMAL_LINE_WHITE     = Color.WHITE
 const CENTER_LINE_WIDTH      = 5
 const ENDPOINT_DOT_PIXEL_SIZE = 8
+// Subtract this from a thermal's estimated air velocity (W) before
+// looking it up in the climb-color scale. The track-side climb scale
+// is calibrated on the pilot's GPS climb rate, which lags the air's
+// true vertical velocity by roughly one paraglider polar sink.
+// Subtracting it converts thermal W back into "implied pilot climb in
+// still air", landing thermal cylinders and center-line bands across
+// the same color scale the rest of the track uses — and giving more
+// visible spread between weak and strong thermals than coloring W
+// directly (where weak thermals already saturate the warm end).
+const THERMAL_COLOR_OFFSET   = 1.5
 
 
 // Returns {flat, byIndex}. `flat` is the array the FlightLayer adds to
 // viewer.entities (in build order). `byIndex[s]` is the entities for
 // thermal s, used by applyThermalColors to mutate colors in place.
-const buildThermalLines = flight => {
+const buildThermalLines = (flight, scales) => {
   const t = flight.track
   const out = {flat: [], byIndex: []}
   if (!t.elevationData || !t.thermals) return out
+  const climbScale = scales && scales.climb
   const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
   const R_E     = 6371000
   const off     = t.geoidOffset || 0
@@ -291,23 +302,51 @@ const buildThermalLines = flight => {
     const knots = buildSegmentKnots(t, a, b, cosLat0, R_E)
     if (1 < knots.size) {
       const ks    = [...knots.keys()].sort((p, q) => p - q)
-      const flat  = []
       const toDeg = 180 / Math.PI
-      for (const k of ks) {
-        const kn = knots.get(k)
-        flat.push(kn.lon * toDeg, kn.lat * toDeg, k * BAND_HEIGHT + off)
+      // One short polyline per band so each segment can be colored
+      // by the band's mean W (offset by THERMAL_COLOR_OFFSET, see
+      // its comment). Falls back to a solid black polyline through
+      // all knots when the climb scale isn't available.
+      if (climbScale) {
+        for (let i = 0; i < ks.length - 1; i++) {
+          const ka = ks[i], kb = ks[i + 1]
+          if (kb != ka + 1) continue              // gap, no segment
+          const a0 = knots.get(ka), a1 = knots.get(kb)
+          const W  = 0.5 * (a0.W + a1.W)
+          const rgba = climbScale.color(W - THERMAL_COLOR_OFFSET)
+          const seg = new Entity({
+            polyline: {
+              positions: Cartesian3.fromDegreesArrayHeights([
+                a0.lon * toDeg, a0.lat * toDeg, ka * BAND_HEIGHT + off,
+                a1.lon * toDeg, a1.lat * toDeg, kb * BAND_HEIGHT + off,
+              ]),
+              width:    CENTER_LINE_WIDTH,
+              material: new Color(rgba[0], rgba[1], rgba[2], 1),
+            },
+          })
+          seg._kind = 'thermal'
+          seg._idx  = s
+          seg._role = 'center'
+          ents.push(seg)
+        }
+      } else {
+        const flat = []
+        for (const k of ks) {
+          const kn = knots.get(k)
+          flat.push(kn.lon * toDeg, kn.lat * toDeg, k * BAND_HEIGHT + off)
+        }
+        const center = new Entity({
+          polyline: {
+            positions: Cartesian3.fromDegreesArrayHeights(flat),
+            width:    CENTER_LINE_WIDTH,
+            material: THERMAL_LINE_BLACK,
+          },
+        })
+        center._kind = 'thermal'
+        center._idx  = s
+        center._role = 'center'
+        ents.push(center)
       }
-      const center = new Entity({
-        polyline: {
-          positions: Cartesian3.fromDegreesArrayHeights(flat),
-          width:    CENTER_LINE_WIDTH,
-          material: THERMAL_LINE_BLACK,
-        },
-      })
-      center._kind = 'thermal'
-      center._idx  = s
-      center._role = 'center'
-      ents.push(center)
     }
 
     const label = new Entity({
@@ -338,17 +377,20 @@ const buildThermalLines = flight => {
 
 // Mutate dot/center colors for each thermal: white if selected, black
 // otherwise. Labels are unaffected.
+// Mutate dot colors for each thermal: white if selected, black
+// otherwise. Center-line segments are climb-colored at build time
+// and not touched by selection. Labels are unaffected. selectedIdx
+// of -1 (or any out-of-range value) means no thermal is selected,
+// in which case every dot draws in its default unselected style.
 const applyThermalColors = (byIndex, selectedIdx) => {
   for (let s = 0; s < byIndex.length; s++) {
     const isSel = s == selectedIdx
-    const lineColor  = isSel ? THERMAL_LINE_WHITE : THERMAL_LINE_BLACK
+    const dotColor   = isSel ? THERMAL_LINE_WHITE : THERMAL_LINE_BLACK
     const dotOutline = isSel ? Color.BLACK        : Color.WHITE
     for (const e of byIndex[s]) {
       if (e._role == 'dot') {
-        e.point.color        = lineColor
+        e.point.color        = dotColor
         e.point.outlineColor = dotOutline
-      } else if (e._role == 'center') {
-        e.polyline.material = lineColor
       }
     }
   }
@@ -601,7 +643,7 @@ const buildThermalCylinders = (flight, scales) => {
         kb * BAND_HEIGHT + off)
       const geom = obliqueCylinderGeometry(c0, c1, a0.r, a1.r)
       const W    = 0.5 * (a0.W + a1.W)
-      const rgba = climbScale.color(W)
+      const rgba = climbScale.color(W - THERMAL_COLOR_OFFSET)
       instances.push(new GeometryInstance({
         geometry:   geom,
         // `id` becomes picked.id; uses the standard pick tags so the
@@ -853,7 +895,7 @@ export class FlightLayer {
     if (this.entityGroups[group]) return this.entityGroups[group]
     let ents
     if (group == 'thermals') {
-      const built = buildThermalLines(this.flight)
+      const built = buildThermalLines(this.flight, this.scales)
       this.thermalByIndex = built.byIndex
       applyThermalColors(built.byIndex, this.selected.thermal)
       ents = built.flat
