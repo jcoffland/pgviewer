@@ -88,6 +88,7 @@ export default {
     selectedId:        {default: null},
     primaryColoring:   {type: String, default: 'climb'},
     showShadow:        Boolean,
+    showOnlySelected:  Boolean,
     showWaypoints:     Boolean,
     showThermals:      Boolean,
     showGlides:        Boolean,
@@ -196,6 +197,7 @@ export default {
     selectedId:        'syncFlights',
     primaryColoring:   'syncFlights',
     showShadow:        'syncVisibility',
+    showOnlySelected:  'syncVisibility',
     showWaypoints:     'syncVisibility',
     showThermals:      'syncVisibility',
     showGlides:        'syncVisibility',
@@ -204,7 +206,7 @@ export default {
     hoverTime:         'syncHover',
     mode2D:            'applySceneMode',
     mapType:           'applyMapProvider',
-    selected:          {handler: 'syncSelected', deep: true},
+    selected:          {handler: 'syncSelectedAndVisibility', deep: true},
   },
 
   methods: {
@@ -417,6 +419,17 @@ export default {
     },
 
     syncVisibility() {
+      // When showOnlySelected is enabled and a metric is currently
+      // active in the unified list, only that one item should be
+      // visible across the thermals/glides/dives layers (cylinders
+      // included). With nothing selected (metricKind == null) the
+      // filter is off and all items show as usual. Other layers
+      // (route, waypoints) are unaffected.
+      const sel    = this.selected || {}
+      const onlyOn = this.showOnlySelected && sel.metricKind != null
+      const filter = onlyOn
+        ? {kind: sel.metricKind, idx: sel[sel.metricKind]}
+        : null
       for (const f of this.flights) {
         const layer = this.layers.get(f.id)
         if (!layer) continue
@@ -430,6 +443,7 @@ export default {
           layer.setEntityGroupVisible(group, isSelected && this[flag])
         for (const [flag, group] of Object.entries(PRIM_TOGGLE_MAP))
           layer.setPrimitiveGroupVisible(group, isSelected && this[flag])
+        if (isSelected) layer.applyMetricFilter(filter)
       }
     },
 
@@ -443,6 +457,11 @@ export default {
           ? this.selected
           : EMPTY_SELECTION)
       }
+    },
+
+    syncSelectedAndVisibility() {
+      this.syncSelected()
+      this.syncVisibility()
     },
 
     // Walk the pick result for a screen position and return

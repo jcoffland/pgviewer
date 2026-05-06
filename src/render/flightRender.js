@@ -576,12 +576,17 @@ const buildThermalCylinders = (flight, scales) => {
   const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
   const R_E     = 6371000
   const off     = t.geoidOffset || 0
-  const out     = []
+  // Output stays aligned with t.thermals: out[s] is the Primitive for
+  // thermal s, or `null` when the segment is degenerate (no usable
+  // bands). Consumers skip nulls. Keeping the array in lockstep with
+  // t.thermals lets selection / visibility code index cyls[s]
+  // directly without a separate idx→position lookup.
+  const out = []
 
   for (let s = 0; s < t.thermals.length; s++) {
     const [a, b] = t.thermals[s]
     const knots = buildSegmentKnots(t, a, b, cosLat0, R_E)
-    if (knots.size < 2) continue
+    if (knots.size < 2) {out.push(null); continue}
     const ks = [...knots.keys()].sort((p, q) => p - q)
     const instances = []
     for (let i = 0; i < ks.length - 1; i++) {
@@ -609,7 +614,7 @@ const buildThermalCylinders = (flight, scales) => {
         },
       }))
     }
-    if (!instances.length) continue
+    if (!instances.length) {out.push(null); continue}
     out.push(new Primitive({
       geometryInstances: instances,
       appearance:        new PerInstanceColorAppearance({
@@ -892,7 +897,7 @@ export class FlightLayer {
     if (this.primitiveGroups[group]) return this.primitiveGroups[group]
     const prims = PRIMITIVE_BUILDERS[group](this.flight, this.scales)
     this.primitiveGroups[group] = prims
-    if (this.viewer) for (const p of prims) this.viewer.scene.primitives.add(p)
+    if (this.viewer) for (const p of prims) if (p) this.viewer.scene.primitives.add(p)
     return prims
   }
 
@@ -900,7 +905,7 @@ export class FlightLayer {
   _releasePrim(group) {
     const prims = this.primitiveGroups[group]
     if (!prims) return
-    if (this.viewer) for (const p of prims) this.viewer.scene.primitives.remove(p)
+    if (this.viewer) for (const p of prims) if (p) this.viewer.scene.primitives.remove(p)
     this.primitiveGroups[group] = null
   }
 
@@ -944,9 +949,44 @@ export class FlightLayer {
   }
 
 
+  // Restrict per-item visibility within the metric layers (thermals,
+  // glides, dives + thermal cylinders). `filter`:
+  //   null                  → no restriction; all items visible
+  //   {kind, idx}           → only that one item visible across the
+  //                           three metric layers; other kinds and
+  //                           other indices within `kind` are hidden.
+  // Operates only on already-built groups; does not force a build.
+  // Group-level visibility (the tab-driven setEntityGroupVisible
+  // calls) still gates whether anything is shown at all — this
+  // method just hides individual entities/primitives within an
+  // already-active group.
+  applyMetricFilter(filter) {
+    const SHOW_ALL = filter == null
+    const showKind = filter && filter.kind
+    const showIdx  = filter && filter.idx
+    const visit = (kind, byIndex) => {
+      for (let s = 0; s < byIndex.length; s++) {
+        const visible = SHOW_ALL || (kind == showKind && s == showIdx)
+        for (const e of byIndex[s]) e.show = visible
+      }
+    }
+    visit('thermal', this.thermalByIndex)
+    visit('glide',   this.glideByIndex)
+    visit('dive',    this.diveByIndex)
+    const cyls = this.primitiveGroups.thermalCylinders
+    if (cyls) {
+      for (let s = 0; s < cyls.length; s++) {
+        if (!cyls[s]) continue
+        const visible = SHOW_ALL || ('thermal' == showKind && s == showIdx)
+        cyls[s].show = visible
+      }
+    }
+  }
+
+
   setPrimitiveGroupVisible(group, v) {
     if (!v) return this._releasePrim(group)
-    for (const p of this._ensurePrim(group)) p.show = true
+    for (const p of this._ensurePrim(group)) if (p) p.show = true
   }
 
 

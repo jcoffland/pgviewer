@@ -48,39 +48,45 @@ export default {
 
   data() {
     return {
-      flights:          [],
-      showShadow:       false,
-      hoverTime:        null,    // unix seconds; chart→viewer cursor sync
-      parseErrors:      [],
-      collapsedSide:    false,
-      collapsedChart:   false,
-      isFullscreen:     false,
+      flights:           [],
+      showShadow:        false,
+      // When true, the 3D view shows only the metric item (thermal /
+      // glide / dive) currently active in the unified Metrics list.
+      // Selecting nothing (metricKind == null) falls back to showing
+      // all items so the default first-load view isn't empty.
+      showOnlySelected:  true,
+      hoverTime:         null,    // unix seconds; chart→viewer cursor sync
+      parseErrors:       [],
+      collapsedSide:     false,
+      collapsedChart:    false,
+      isFullscreen:      false,
       // null | {state: 'uploading'} | {state: 'ok', url} | {state: 'error', msg}
-      shareDialog:      null,
-      loadingShare:     false,
-      loadingFiles:     false,
-      langOpen:         false,
-      settingsOpen:     false,
-      aboutOpen:        false,
-      mode2D:           false,
-      flightSort:       'start',  // 'start' | 'points' | 'airtime' | 'filename'
-      selectedFlightId: null,
-      primaryColoring:  'climb',
-      colorings:        COLORINGS,
-      activeBottomTab:  'altitude',
+      shareDialog:       null,
+      loadingShare:      false,
+      loadingFiles:      false,
+      langOpen:          false,
+      settingsOpen:      false,
+      aboutOpen:         false,
+      mode2D:            false,
+      flightSort:        'start',
+      selectedFlightId:  null,
+      primaryColoring:   'climb',
+      colorings:         COLORINGS,
+      activeBottomTab:   'altitude',
       // Selected item index per layer kind; rows in the corresponding
       // bottom-panel tab and color-highlights in the 3D view both read
-      // from these. Defaults to 0 so the first item is always selected
-      // when its tab opens.
+      // from these. metricKind == null means no metric is currently
+      // active in the unified Metrics list. Per-kind indices stay at
+      // 0 as a fallback when the user later selects from that kind.
       selected: {
         thermal:    0,
         glide:      0,
         dive:       0,
         routeLeg:   0,
         waypoint:   0,
-        metricKind: 'thermal',
+        metricKind: null,
       },
-      mapType:          this.loadMapPick('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
+      mapType:           this.loadMapPick('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
       MAP_PROVIDERS,
       MAP_PROVIDERS_LIST,
       LANGUAGES,
@@ -289,16 +295,27 @@ export default {
       const tab = KIND_TO_TAB[kind]
       if (!tab) return
       this.activeBottomTab = tab
+      const isMetric = kind == 'thermal' || kind == 'glide' || kind == 'dive'
+      // Re-clicking the currently active metric deselects (toggle).
+      // All metric items become visible again under
+      // showOnlySelected mode.
+      if (isMetric && this.selected.metricKind == kind
+          && this.selected[kind] == idx) {
+        this.selected.metricKind = null
+        return
+      }
       this.selected[kind] = idx
-      // For metric kinds, mirror the click into metricKind so the
-      // unified Metrics list highlights the same row that's white in
-      // the 3D view.
-      if (kind == 'thermal' || kind == 'glide' || kind == 'dive')
-        this.selected.metricKind = kind
+      if (isMetric) this.selected.metricKind = kind
     },
 
     onItemDoubleClicked({kind, idx}) {
-      this.onItemClicked({kind, idx})
+      // Always-select (no toggle) on double-click — the action is
+      // explicitly "go look at this thing", not a toggle.
+      const tab = KIND_TO_TAB[kind]
+      if (tab) this.activeBottomTab = tab
+      this.selected[kind] = idx
+      if (kind == 'thermal' || kind == 'glide' || kind == 'dive')
+        this.selected.metricKind = kind
       this._flyToItem(kind, idx)
     },
 
@@ -329,11 +346,19 @@ export default {
     _stepMetric(delta) {
       const rows = this._metricRows()
       if (!rows.length) return
-      const cur = this.selected.metricKind || 'thermal'
-      const i   = rows.findIndex(r => r.kind == cur && r.idx == this.selected[cur])
-      const cur0 = i < 0 ? 0 : i
-      const n    = rows.length
-      const next = rows[((cur0 + delta) % n + n) % n]
+      let next
+      if (!this.selected.metricKind) {
+        // Nothing selected yet; first arrow press enters the list at
+        // its top (regardless of direction). Subsequent presses step
+        // from there with wraparound.
+        next = rows[0]
+      } else {
+        const cur = this.selected.metricKind
+        const i   = rows.findIndex(r => r.kind == cur && r.idx == this.selected[cur])
+        const cur0 = i < 0 ? 0 : i
+        const n    = rows.length
+        next = rows[((cur0 + delta) % n + n) % n]
+      }
       if (!next) return
       this.activeBottomTab    = 'metrics'
       this.selected[next.kind] = next.idx
@@ -557,6 +582,7 @@ export default {
         :selected-id='selectedFlightId',
         :primary-coloring='primaryColoring',
         :show-shadow='showShadow',
+        :show-only-selected='showOnlySelected',
         :show-waypoints='showWaypoints',
         :show-thermals='showThermals',
         :show-glides='showGlides',
@@ -661,6 +687,9 @@ export default {
           label.option
             input(type='checkbox', v-model='showShadow')
             | {{ $t('Shadow') }}
+          label.option
+            input(type='checkbox', v-model='showOnlySelected')
+            | {{ $t('Show only selected') }}
 
       .modal-actions
         button(@click='settingsOpen = false') {{ $t('Close') }}

@@ -166,9 +166,13 @@ export default {
     },
 
     // Currently active row in the unified list — driven by
-    // selected.metricKind plus the per-kind index.
+    // selected.metricKind plus the per-kind index. Returns null when
+    // no metric is selected (metricKind == null), in which case the
+    // chart and item-info column show empty state and "Show only
+    // selected" doesn't restrict 3D visibility.
     activeRow() {
-      const k = this.selected.metricKind || 'thermal'
+      const k = this.selected.metricKind
+      if (!k) return null
       const i = this.selected[k]
       return this.rows.find(r => r.kind == k && r.index == i) || null
     },
@@ -259,22 +263,30 @@ export default {
 
     onFlightsChanged() {
       // Clamp per-kind indices when the flight changes underneath us.
+      // Don't auto-set metricKind — selection is user-driven; the
+      // default state has nothing selected.
       const next = {...this.selected}
       if (this.thermals.length <= next.thermal) next.thermal = 0
       if (this.glides.length   <= next.glide)   next.glide   = 0
       if (this.dives.length    <= next.dive)    next.dive    = 0
-      if (!next.metricKind) next.metricKind = 'thermal'
-      // If the chosen metricKind has no items, fall through to one
-      // that does. Otherwise the chart panel is permanently empty.
-      if (!this[next.metricKind + 's'].length) {
-        for (const k of ['thermal', 'glide', 'dive'])
-          if (this[k + 's'].length) {next.metricKind = k; break}
-      }
+      // If the active metric kind has no items in the new flight,
+      // clear the active selection so the unified list doesn't
+      // highlight a non-existent row.
+      if (next.metricKind && !this[next.metricKind + 's'].length)
+        next.metricKind = null
       this.$emit('update:selected', next)
       this.rebuild()
     },
 
     onRowClick(r) {
+      // Toggle: clicking the active row deselects (showOnlySelected
+      // mode falls back to "show all"). Clicking any other row
+      // selects it and flies to it.
+      const active = this.activeRow
+      if (active && active.kind == r.kind && active.index == r.index) {
+        this.$emit('update:selected', {...this.selected, metricKind: null})
+        return
+      }
       this.setSelected(r.kind, r.index)
       this.$emit('fly-to', {kind: r.kind, idx: r.index})
     },
