@@ -144,6 +144,10 @@ export default {
     selectedIndex(v) {
       this.rebuild()
       this.$emit('select-thermal', this.thermals[v] || null)
+      this.$nextTick(() => {
+        const row = this.$refs.rows && this.$refs.rows[v]
+        if (row) row.scrollIntoView({block: 'nearest'})
+      })
     },
     lang:       'rebuild',
     active(v) {if (v) this.rebuild()},
@@ -309,6 +313,7 @@ export default {
       button.row(
         v-for='th in thermals',
         :key='th.index',
+        ref='rows',
         :class='{active: th.index == selectedIndex}',
         @click='onRowClick(th)')
         span.idx T{{ th.index + 1 }}

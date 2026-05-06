@@ -39,10 +39,6 @@ export default {
     return {
       flights:          [],
       showShadow:       false,
-      showWaypoints:    false,
-      showGlides:       false,
-      showDives:        false,
-      showRoute:        true,
       hoverTime:        null,    // unix seconds; chart→viewer cursor sync
       parseErrors:      [],
       collapsedSide:    false,
@@ -79,11 +75,14 @@ export default {
   },
 
   computed: {
-    // Thermal layer (lines + cylinders) is on whenever the bottom panel
-    // is showing the Thermals tab. No separate user-facing toggle.
-    showThermals() {
-      return this.activeBottomTab == 'thermals'
-    },
+    // Map layers driven by which bottom-panel tab is active. Mutually
+    // exclusive: only the active tab's layer is shown. The Altitude
+    // tab has no associated layer.
+    showRoute()     {return this.activeBottomTab == 'route'},
+    showThermals()  {return this.activeBottomTab == 'thermals'},
+    showGlides()    {return this.activeBottomTab == 'glides'},
+    showDives()     {return this.activeBottomTab == 'dives'},
+    showWaypoints() {return this.activeBottomTab == 'waypoints'},
 
     // Flights ordered for display per the user's chosen sort key. The
     // raw `flights` array preserves load order (which determines color
@@ -487,23 +486,10 @@ export default {
             | {{ MAP_PROVIDERS[id].label }}
 
       section
-        h3 {{ $t('Layers') }}
         .options
-          label.option
-            input(type='checkbox', v-model='showRoute')
-            | {{ $t('Route') }}
           label.option
             input(type='checkbox', v-model='showShadow')
             | {{ $t('Shadow') }}
-          label.option
-            input(type='checkbox', v-model='showWaypoints')
-            | {{ $t('Waypoints') }}
-          label.option
-            input(type='checkbox', v-model='showGlides')
-            | {{ $t('Glides') }}
-          label.option
-            input(type='checkbox', v-model='showDives')
-            | {{ $t('Dives') }}
 
       .modal-actions
         button(@click='settingsOpen = false') {{ $t('Close') }}

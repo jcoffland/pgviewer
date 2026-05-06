@@ -1,15 +1,32 @@
 <script>
 import {ChevronUp, ChevronDown} from 'lucide-vue-next'
-import AltitudeChart from './AltitudeChart.vue'
-import ThermalsPanel from './ThermalsPanel.vue'
+import AltitudeChart  from './AltitudeChart.vue'
+import ThermalsPanel  from './ThermalsPanel.vue'
+import RoutePanel     from './RoutePanel.vue'
+import GlidesPanel    from './GlidesPanel.vue'
+import DivesPanel     from './DivesPanel.vue'
+import WaypointsPanel from './WaypointsPanel.vue'
 
 
-// Tabbed bottom panel hosting the altitude chart and the thermals panel.
-// Owns the panel's collapse state and tab selection; delegates body
-// rendering to the per-tab components, which expose only their content
-// (no header, no collapse logic).
+// Tabbed bottom panel. Each tab toggles its corresponding map layer
+// (mutually exclusive — only the active tab's layer is shown). Owns
+// the panel's collapse state and tab selection; delegates body
+// rendering to per-tab components.
+const TABS = [
+  {id: 'route',     label: 'Route'},
+  {id: 'altitude',  label: 'Altitude'},
+  {id: 'thermals',  label: 'Thermals'},
+  {id: 'glides',    label: 'Glides'},
+  {id: 'dives',     label: 'Dives'},
+  {id: 'waypoints', label: 'Waypoints'},
+]
+
 export default {
-  components: {ChevronUp, ChevronDown, AltitudeChart, ThermalsPanel},
+  components: {
+    ChevronUp, ChevronDown,
+    AltitudeChart, ThermalsPanel, RoutePanel, GlidesPanel,
+    DivesPanel, WaypointsPanel,
+  },
 
   props: {
     flights:    {type: Array, required: true},
@@ -23,6 +40,10 @@ export default {
   emits: ['hover', 'update:collapsed', 'update:activeTab',
           'update:selectedThermalIndex',
           'zoom-to-fit', 'fly-to-thermal', 'select-thermal'],
+
+  data() {
+    return {TABS}
+  },
 
   methods: {
     onHover(t)  {this.$emit('hover', t)},
@@ -38,17 +59,22 @@ export default {
   .header
     .tabs
       button.tab(
-        :class='{active: activeTab == "altitude"}',
-        @click='setTab("altitude")') {{ $t('Altitude') }}
-      button.tab(
-        :class='{active: activeTab == "thermals"}',
-        @click='setTab("thermals")') {{ $t('Thermals') }}
+        v-for='tab in TABS',
+        :key='tab.id',
+        :class='{active: activeTab == tab.id}',
+        @click='setTab(tab.id)') {{ $t(tab.label) }}
     button.icon(
       :title='collapsed ? $t("Expand") : $t("Collapse")',
       @click='$emit("update:collapsed", !collapsed)')
       chevron-up(v-if='collapsed', :size='16')
       chevron-down(v-else, :size='16')
   .body(v-show='!collapsed')
+    route-panel(
+      v-show='activeTab == "route"',
+      :flights='flights',
+      :selected-id='selectedId',
+      :hover-time='hoverTime',
+      :active='activeTab == "route" && !collapsed')
     altitude-chart(
       v-show='activeTab == "altitude"',
       :flights='flights',
@@ -68,6 +94,24 @@ export default {
       @hover='onHover',
       @fly-to-thermal='$emit("fly-to-thermal", $event)',
       @select-thermal='$emit("select-thermal", $event)')
+    glides-panel(
+      v-show='activeTab == "glides"',
+      :flights='flights',
+      :selected-id='selectedId',
+      :hover-time='hoverTime',
+      :active='activeTab == "glides" && !collapsed')
+    dives-panel(
+      v-show='activeTab == "dives"',
+      :flights='flights',
+      :selected-id='selectedId',
+      :hover-time='hoverTime',
+      :active='activeTab == "dives" && !collapsed')
+    waypoints-panel(
+      v-show='activeTab == "waypoints"',
+      :flights='flights',
+      :selected-id='selectedId',
+      :hover-time='hoverTime',
+      :active='activeTab == "waypoints" && !collapsed')
 </template>
 
 

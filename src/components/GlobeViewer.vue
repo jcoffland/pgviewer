@@ -135,10 +135,8 @@ export default {
     this.viewer.scene.globe.depthTestAgainstTerrain = true
     this.viewer.cesiumWidget.creditContainer.style.display = 'none'
 
-    // Active imagery layer for the current scene mode. Swapped on
-    // mode change or when the user picks a different provider for the
-    // active mode. Only one base layer at a time.
-    this.activeBaseLayer = null
+    // Map imagery: layers are created on first use and cached, with
+    // only one .show=true at a time. See applyMapProvider.
     this.applyMapProvider()
 
     // Remember the default rotate event mapping so we can extend it with
@@ -158,25 +156,19 @@ export default {
     this.viewer.screenSpaceEventHandler.removeInputAction(
       ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
 
-    // Picking: a left-click on an entity tagged with `thermalIdx`
-    // (the thermal bar, center line, or T# label) selects that thermal
-    // in the Thermals panel. A double-click on a center line flies to
-    // the thermal; single click on a non-center entity just selects.
+    // Picking: a left-click on any thermal-tagged entity (line, center
+    // line, dot, T# label, or cylinder band) selects that thermal in
+    // the Thermals panel. A double-click on the same flies to it.
     this.pickHandler = new ScreenSpaceEventHandler(this.viewer.scene.canvas)
     this.pickHandler.setInputAction(e => {
-      const picked = this.viewer.scene.pick(e.position)
-      if (!picked) return
-      const ent = picked.id
-      if (!ent || typeof ent.thermalIdx != 'number') return
-      this.$emit('thermal-clicked', ent.thermalIdx)
+      const idx = this._pickThermalIdx(e.position)
+      if (idx == null) return
+      this.$emit('thermal-clicked', idx)
     }, ScreenSpaceEventType.LEFT_CLICK)
     this.pickHandler.setInputAction(e => {
-      const picked = this.viewer.scene.pick(e.position)
-      if (!picked) return
-      const ent = picked.id
-      if (!ent || typeof ent.thermalIdx != 'number') return
-      if (!ent.thermalCenterLine) return
-      this.$emit('thermal-double-clicked', ent.thermalIdx)
+      const idx = this._pickThermalIdx(e.position)
+      if (idx == null) return
+      this.$emit('thermal-double-clicked', idx)
     }, ScreenSpaceEventType.LEFT_DOUBLE_CLICK)
   },
 
@@ -438,6 +430,18 @@ export default {
       }
     },
 
+    // Walk the pick result for a screen position and return the
+    // thermalIdx of whatever's under the cursor (line, center line,
+    // dot, label, or cylinder band), or null.
+    _pickThermalIdx(pos) {
+      if (!pos) return null
+      const picked = this.viewer.scene.pick(pos)
+      if (!picked) return null
+      const id = picked.id
+      if (!id || typeof id.thermalIdx != 'number') return null
+      return id.thermalIdx
+    },
+
     flyToLayers(layers) {
       if (!layers.length) return
       // In top-down ("2D") mode, fit by lat/lon rectangle so the user sees
@@ -513,31 +517,45 @@ export default {
       this.flyToAll()
     },
 
-    // Swap the active base imagery layer to the user's chosen provider.
+    // Switch the active base imagery to the user's chosen provider.
+    // Layers are created once on first use and cached: subsequent
+    // switches just toggle .show. This avoids the
+    // destroyed-while-loading race that imageryLayers.remove(layer,
+    // true) can trigger when tile-load queue entries still reference
+    // the layer.
+    //
     // Provider creation may be async (Cesium ion world imagery returns
     // a Promise<ImageryLayer>); the install closure checks whether its
     // request id is still the desired one before touching layers, so a
-    // late-arriving Promise from a superseded request is dropped quietly.
-    // The old layer is removed AFTER the new one is added, to avoid a
-    // brief blank flash and to give Cesium a frame to migrate state
-    // before destroying the prior layer.
+    // late-arriving Promise from a superseded request is dropped.
     applyMapProvider() {
       if (!this.viewer) return
       const id  = this.mapType
       const def = MAP_PROVIDERS[id] || MAP_PROVIDERS.satellite
       this._mapDesired = id
+      this._mapCache   = this._mapCache || {}
+      // Already created? Toggle.
+      if (this._mapCache[id]) return this._showOnlyMapLayer(id)
+      // Create, cache, then show.
       const result = def.create()
       const install = layer => {
-        if (this._mapDesired != id) return       // superseded; drop silently
         if (!this.viewer) return                 // unmounted while loading
-        const layers = this.viewer.imageryLayers
-        const old    = this.activeBaseLayer
-        layers.add(layer, 0)
-        this.activeBaseLayer = layer
-        if (old) layers.remove(old, true)
+        // Cache regardless of whether this id is still desired — the
+        // layer is valid and we'll likely need it again. Only show it
+        // if it's still the desired one.
+        this._mapCache[id] = layer
+        this.viewer.imageryLayers.add(layer, 0)
+        layer.show = false
+        if (this._mapDesired == id) this._showOnlyMapLayer(id)
       }
       if (result && typeof result.then == 'function') result.then(install)
       else install(result)
+    },
+
+    // Toggle .show across all cached map layers so only `id` is visible.
+    _showOnlyMapLayer(id) {
+      for (const k of Object.keys(this._mapCache))
+        this._mapCache[k].show = (k == id)
     },
 
     flyToAll() {
