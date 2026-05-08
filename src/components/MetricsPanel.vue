@@ -18,12 +18,17 @@ import {currentLang} from '../i18n/index.js'
 // when the active highlight shown in this list is of a different kind.
 export default {
   props: {
-    flights:    {type: Array, required: true},
-    selectedId: {default: null},
-    hoverTime:  {type: Number, default: null},
-    active:     Boolean,
-    // {thermal, glide, dive, metricKind}; metricKind ∈ 'thermal'|'glide'|'dive'.
-    selected:   {type: Object, required: true},
+    flights:      {type: Array, required: true},
+    selectedId:   {default: null},
+    hoverTime:    {type: Number, default: null},
+    active:       Boolean,
+    selected:     {type: Object, required: true},
+    // Active thermal-model name. Not used directly by the computeds —
+    // referenced in `thermals()` so Vue's reactivity invalidates the
+    // computed when the model changes. Track objects are markRaw, so
+    // re-aliasing track.coreStrength etc. in App.vue's applyThermalModel
+    // is invisible to Vue's tracker; this prop is the explicit signal.
+    thermalModel: {type: String, default: ''},
   },
 
   emits: ['hover', 'fly-to', 'update:selected'],
@@ -46,6 +51,10 @@ export default {
 
     // Per-thermal summary used for both the row label and the info box.
     thermals() {
+      // Touch this.thermalModel so Vue re-runs this computed when the
+      // active model changes. Track objects are markRaw, so re-aliasing
+      // track.coreStrength etc. is invisible to Vue's tracker.
+      this.thermalModel
       const f = this.selectedFlight
       if (!f) return []
       const t = f.track
@@ -238,11 +247,12 @@ export default {
   },
 
   watch: {
-    flights:    'onFlightsChanged',
-    selectedId: 'onFlightsChanged',
-    selected:   {handler: 'onSelectedChanged', deep: true},
-    lang:       'rebuild',
-    active(v)   {if (v) this.rebuild()},
+    flights:      'onFlightsChanged',
+    selectedId:   'onFlightsChanged',
+    selected:     {handler: 'onSelectedChanged', deep: true},
+    lang:         'rebuild',
+    active(v)     {if (v) this.rebuild()},
+    thermalModel: 'rebuild',
   },
 
   methods: {
@@ -635,9 +645,9 @@ export default {
       color #ccc
       text-transform uppercase
       letter-spacing 0.5px
-      font-size 13px
+      font-size 12px
       font-weight 600
-      margin-bottom 4px
+      margin-bottom 2px
 
     .info-row
       display flex

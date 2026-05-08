@@ -459,6 +459,17 @@ export default {
       }
     },
 
+    // Drop and re-create all thermal-related rendering (center-line +
+    // dot + label entities and the per-band cylinder primitives) for
+    // every flight that has them built. Used when the active thermal
+    // model setting changes — the underlying track.core* arrays now
+    // point at different data, so existing entities are stale.
+    rebuildThermals() {
+      for (const layer of this.layers.values())
+        layer.rebuildThermals()
+      this.syncVisibility()
+    },
+
     syncSelectedAndVisibility() {
       this.syncSelected()
       this.syncVisibility()

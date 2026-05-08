@@ -93,6 +93,7 @@ export default {
         metricKind: null,
       },
       mapType:           this.loadMapPick('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
+      thermalModel:      localStorage.getItem('pg-viewer-thermal-model') || 'ekf',
       MAP_PROVIDERS,
       MAP_PROVIDERS_LIST,
       LANGUAGES,
@@ -153,10 +154,33 @@ export default {
         hidden: f.id != only,
       }))
     },
+
+    // Names of thermal models present in any loaded flight, preserving
+    // the per-flight ordering. Used to drive the cycle-by-keyboard
+    // mechanism and the settings dropdown. Empty when no flights
+    // loaded.
+    availableThermalModels() {
+      const seen = new Set()
+      const out  = []
+      for (const f of this.flights) {
+        const list = f.track.thermalModels
+        if (!list) continue
+        for (const m of list) {
+          if (seen.has(m.name)) continue
+          seen.add(m.name)
+          out.push(m.name)
+        }
+      }
+      return out
+    },
   },
 
   watch: {
     mapType(v) {this.saveMapPick('pg-viewer-map', v)},
+    thermalModel(v) {
+      try {localStorage.setItem('pg-viewer-thermal-model', v)} catch (e) {}
+      this.applyThermalModel()
+    },
   },
 
   methods: {
@@ -172,6 +196,32 @@ export default {
 
     saveMapPick(key, v) {
       try {localStorage.setItem(key, v)} catch (e) {}
+    },
+
+    // Re-alias each flight's canonical core* fields to the variant
+    // matching the current thermalModel setting, then ask the 3D
+    // viewer to rebuild thermal entities (cylinders + center-line +
+    // dots) so they pick up the new data. Cheap: parse-time work is
+    // already done; this is just a pointer swap + entity rebuild for
+    // any flight whose thermals are currently visible.
+    applyThermalModel() {
+      // Fall back to the first available model if the current name
+      // isn't present in any loaded flight (e.g. stale localStorage).
+      const avail = this.availableThermalModels
+      if (avail.length && avail.indexOf(this.thermalModel) == -1) {
+        this.thermalModel = avail[0]                 // triggers the watcher
+        return
+      }
+      const keys = ['coreX', 'coreY', 'coreStrength', 'coreRadius',
+                    'coreVar', 'coreResid']
+      for (const f of this.flights) {
+        const list = f.track.thermalModels
+        if (!list) continue
+        const m = list.find(x => x.name == this.thermalModel)
+        if (!m) continue
+        for (const k of keys) if (m[k]) f.track[k] = m[k]
+      }
+      this.$refs.globe?.rebuildThermals()
     },
 
     async addFiles(files) {
@@ -203,6 +253,10 @@ export default {
         const added = results.filter(Boolean)
         if (added.length) {
           this.flights = [...this.flights, ...added]
+          // Apply current thermal-model selection to the new flights
+          // (parser leaves the canonical core* fields pointing at
+          // whichever algorithm ran second — see parser.js).
+          this.applyThermalModel()
           // Auto-select only when this leaves exactly one flight loaded.
           if (this.flights.length == 1) this.selectedFlightId = this.flights[0].id
           this.clearShareHash()
@@ -395,11 +449,27 @@ export default {
     },
 
     onKeydown(e) {
-      const tab = this.activeBottomTab
-      if (tab != 'metrics' && tab != 'route' && tab != 'task') return
       const tgt = e.target && e.target.tagName
       if (tgt == 'INPUT' || tgt == 'TEXTAREA' || tgt == 'SELECT') return
       if (e.target && e.target.isContentEditable) return
+
+      // Number keys 1 and 2 cycle the active thermal model down/up
+      // through the list of models built at parse time (ekf, lsq,
+      // grad followed by id <wind> entries — see parser.js).
+      if (e.key == '1' || e.key == '2') {
+        const list = this.availableThermalModels
+        if (list.length) {
+          const cur  = list.indexOf(this.thermalModel)
+          const step = e.key == '2' ? 1 : -1
+          const next = cur < 0 ? 0 : (cur + step + list.length) % list.length
+          this.thermalModel = list[next]
+        }
+        e.preventDefault()
+        return
+      }
+
+      const tab = this.activeBottomTab
+      if (tab != 'metrics' && tab != 'route' && tab != 'task') return
       const ARROW_ORBIT_RAD = 15 * Math.PI / 180
       if (e.key == 'ArrowLeft' && tab == 'metrics') {
         this.$refs.globe?.orbitBy(ARROW_ORBIT_RAD)
@@ -547,6 +617,7 @@ export default {
         const added = results.filter(Boolean)
         if (added.length) {
           this.flights = [...this.flights, ...added]
+          this.applyThermalModel()
           if (this.flights.length == 1) this.selectedFlightId = this.flights[0].id
         }
       } catch (e) {
@@ -569,6 +640,7 @@ export default {
       :only-track-id='onlyTrackId',
       :collapsed='collapsedSide',
       :parse-errors='parseErrors',
+      :thermal-model='thermalModel',
       @files='addFiles',
       @select='selectFlight',
       @toggle-hidden='toggleHidden',
@@ -641,6 +713,7 @@ export default {
     :hover-time='hoverTime',
     :active-tab='activeBottomTab',
     :selected='selected',
+    :thermal-model='thermalModel',
     @update:collapsed='collapsedChart = $event',
     @update:active-tab='activeBottomTab = $event',
     @update:selected='selected = $event',
@@ -694,6 +767,12 @@ export default {
           label.option
             input(type='checkbox', v-model='showOnlySelected')
             | {{ $t('Show only selected') }}
+
+      section
+        h3 {{ $t('Thermal model') }}
+        select(v-model='thermalModel')
+          option(v-for='name in availableThermalModels', :value='name', :key='name')
+            | {{ name }}
 
       .modal-actions
         button(@click='settingsOpen = false') {{ $t('Close') }}

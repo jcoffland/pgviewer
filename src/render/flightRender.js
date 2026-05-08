@@ -886,6 +886,16 @@ export class FlightLayer {
   }
 
 
+  // Drop the thermal-related entity group + cylinder primitive group
+  // so the next syncVisibility pass rebuilds them from the current
+  // track.core* arrays. Used when the active thermal model changes
+  // and the underlying analysis data has been swapped.
+  rebuildThermals() {
+    this._release('thermals')
+    this._releasePrim('thermalCylinders')
+  }
+
+
   // Build a group lazily and add to viewer if attached. Thermals,
   // glides, and dives use builders that return {flat, byIndex}; we
   // cache the byIndex array (per-item entity lists) on the layer for

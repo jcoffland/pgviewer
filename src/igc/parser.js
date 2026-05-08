@@ -11,11 +11,14 @@
 // resolution; there's no separate render index.
 
 import IGCParser from 'igc-parser'
-import {Coord}   from './coord.js'
-import {Track}   from './track.js'
+import {Coord}             from './coord.js'
+import {Track}             from './track.js'
 import {computeDecimateMask} from './utils.js'
-import {estimateWind} from './windModel.js'
-import {estimateCore} from './coreModel.js'
+import {estimateWind}      from './windModel.js'
+import {detectCircleMembership} from './circleDetect.js'
+import {estimateCore}      from './coreModel.js'
+import {estimateCoreLSQ}   from './lsqCore.js'
+import {estimateCoreGrad}  from './gradCore.js'
 
 
 // Perpendicular tolerance for Douglas-Peucker decimation, in meters.
@@ -26,6 +29,9 @@ import {estimateCore} from './coreModel.js'
 export const DECIMATE_EPSILON_M = 2
 
 const NOT_SET_RE = /^\s*(not\s+set|n\/?a)?\s*$/i
+
+const CORE_FIELD_KEYS = ['coreX', 'coreY', 'coreStrength',
+                         'coreRadius', 'coreVar', 'coreResid']
 
 
 // Parse the full text of an IGC file and return a Track.
@@ -70,10 +76,73 @@ export const trackFromParsed = (parsed, filename = null) => {
   // Build at full resolution so analysis (climb, thermals, etc.) sees
   // every fix, then decimate the resulting typed arrays for transport.
   const track = new Track(filtered, opts)
-  estimateWind(track)
-  estimateCore(track)
+
+  // Active model list. Each entry is a (thermal-fit algo, wind-est
+  // algo) pair. To enable other variants for testing, add entries
+  // here — the source for all algos (ekf via coreModel.js, plus
+  // cosine/closure/vfit/binned/resampled wind estimators) is kept
+  // around. Order is the cycle order in the UI; first is default.
+  const ACTIVE_MODELS = [
+    {algo: 'lsq',  wind: 'cosfit'},
+    {algo: 'lsq',  wind: 'mean'},
+    {algo: 'grad', wind: 'cosfit'},
+    {algo: 'grad', wind: 'mean'},
+  ]
+  const ALGO_RUN = {
+    ekf:  estimateCore,
+    lsq:  estimateCoreLSQ,
+    grad: estimateCoreGrad,
+  }
+
+  // Wind: only estimate the algos actually referenced. Canonical
+  // (track.windX/Y/...) is the first entry, which estimateWind sets.
+  const windNames = [...new Set(ACTIVE_MODELS.map(m => m.wind))]
+  estimateWind(track, windNames)
+
+  // Per-fix circle membership; core fits use this to ignore non-circling
+  // fixes (head/tail entry/exit, drift between circling phases).
+  detectCircleMembership(track)
+
+  track.thermalModels = []
+  for (const {algo, wind} of ACTIVE_MODELS) {
+    const wm = track.windModels.find(w => w.name == wind)
+    if (!wm) throw new Error(`wind algo not estimated: ${wind}`)
+    track.windX = wm.windX
+    track.windY = wm.windY
+    ALGO_RUN[algo](track)
+    track.thermalModels.push({
+      name: `${algo} ${wind}`,
+      ...snapshotCoreFields(track),
+    })
+  }
+  // Restore canonical wind to first windModels entry.
+  const canon0   = track.windModels[0]
+  track.windX    = canon0.windX
+  track.windY    = canon0.windY
+
+  // Alias canonical fields to the first model so legacy reads work.
+  applyThermalModelByIndex(track, 0)
+
   track.decimate(DECIMATE_EPSILON_M)
   return track
+}
+
+
+// Snapshot the canonical core-field arrays so a subsequent estimator
+// can overwrite them without disturbing this snapshot.
+const snapshotCoreFields = track => {
+  const out = {}
+  for (const k of CORE_FIELD_KEYS) out[k] = track[k]
+  return out
+}
+
+
+// Copy the i-th thermal model's fields into the canonical track.coreX/...
+// positions so legacy renderer reads work. Exported for reuse from App.vue.
+export const applyThermalModelByIndex = (track, i) => {
+  const m = track.thermalModels?.[i]
+  if (!m) return
+  for (const k of CORE_FIELD_KEYS) track[k] = m[k]
 }
 
 

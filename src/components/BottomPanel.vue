@@ -24,12 +24,13 @@ export default {
   },
 
   props: {
-    flights:    {type: Array, required: true},
-    selectedId: {default: null},
-    collapsed:  Boolean,
-    hoverTime:  {type: Number, default: null},
-    activeTab:  {type: String, default: 'altitude'},
-    selected:   {type: Object, required: true},  // {thermal, glide, dive, routeLeg, waypoint}
+    flights:      {type: Array, required: true},
+    selectedId:   {default: null},
+    collapsed:    Boolean,
+    hoverTime:    {type: Number, default: null},
+    activeTab:    {type: String, default: 'altitude'},
+    selected:     {type: Object, required: true},
+    thermalModel: {type: String, default: ''},
   },
 
   emits: ['hover', 'update:collapsed', 'update:activeTab',
@@ -146,6 +147,7 @@ export default {
       :hover-time='hoverTime',
       :active='activeTab == "metrics" && !collapsed',
       :selected='selected',
+      :thermal-model='thermalModel',
       @update:selected='setSelectedMulti($event)',
       @hover='onHover',
       @fly-to='flyTo($event.kind, $event.idx)')

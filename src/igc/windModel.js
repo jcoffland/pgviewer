@@ -1,371 +1,179 @@
-// Per-fix wind estimation via maximum-likelihood over a sliding window
-// of ground-velocity vectors. Method follows Weinzierl et al. 2016
-// (Ecology and Evolution, doi:10.1002/ece3.2585): for a window of n
-// ground velocities and trial wind w, define airspeed magnitudes
+// Per-fix wind estimation. Three-stage pipeline (per algorithm):
 //
-//   alpha_i(w) = || g_i - w ||
+//   1. For each detected thermal segment, run a per-circle wind
+//      estimator. All seven estimators run at parse time; results
+//      stash in track.windModels[]. The canonical (first) entry —
+//      cosfit — also lives at track.windX/Y/airSpeed/windVar for
+//      backward-compatible consumption by core-fit algorithms.
+//        'cosfit'    — closed-form 3-param linear cosine fit, with
+//                      Bayesian airspeed prior
+//        'cosine'    — XCSoar's iterative cosine fit
+//        'closure'   — geometric closure (start-to-end displacement)
+//        'mean'      — fix-count mean of velocity vectors
+//        'vfit'      — algebraic circle fit in velocity space
+//        'binned'    — heading-binned velocity-circle fit
+//        'resampled' — drop-reversals, resample, average
+//   2. Hampel filter the time-ordered measurement list to drop
+//      outliers — vector distance > k · MAD over local neighbors.
+//   3. Feed surviving measurements into a WindStore which answers
+//      (time, alt) queries with quality+time+altitude weighted avg.
 //
-// Model alpha as an AR(1) process with mean a and autocorrelation phi.
-// The MLE for w minimizes the unexplained airspeed variance
-//
-//   s^2(w) = ( e_1^2 (1-phi^2) + sum_{i>=2} e_i^2 ) / (n-1)
-//
-// where  a_hat(w) = [alpha_1 + alpha_n + (1-phi) sum_{i=2..n-1} alpha_i]
-//                 / [2 + (n-2)(1-phi)]   (eq. 6)
-//        e_1     = alpha_1 - a_hat
-//        e_i     = alpha_i - ((1-phi) a_hat + phi alpha_{i-1})
-//
-// The minimization is 2D and smooth; we solve with warm-started Newton
-// (analytic gradient, finite-difference Hessian) and fall back to a
-// coarse grid search when Newton fails or no warm start is available.
-//
-// A window's estimate is accepted only when:
-//   - cumulative absolute heading change inside the window >= MIN_HEAD
-//   - s^2 at the optimum < MAX_RESID
-// otherwise NaN is written.
+// Per-fix wind = store's answer at (t[i], ele[i]). Fixes without any
+// nearby measurement (>5 min, >1km altitude diff) get NaN.
+// Per-fix airspeed = |ground_velocity - wind|.
 
-const R_EARTH       = 6371000
+import {fitCirclesInSegment}          from './circlingWind.js'
+import {fitCirclesInSegmentClosure}   from './closureWind.js'
+import {fitCirclesInSegmentMean}      from './meanWind.js'
+import {fitCirclesInSegmentVfit}      from './vfitWind.js'
+import {fitCirclesInSegmentBinned}    from './binnedWind.js'
+import {fitCirclesInSegmentResampled} from './resampledWind.js'
+import {fitCirclesInSegmentCosfit}    from './cosfitWind.js'
+import {WindStore}                    from './windStore.js'
 
-const WIND_PHI      = 0.3       // AR(1) airspeed autocorrelation
-const WIND_WIN      = 31        // window length in fixes (centered)
-const MIN_HEAD      = Math.PI   // 180 deg cumulative heading change required
-const MAX_RESID     = 1.5       // (m/s)^2; reject high-residual fits
-const MAX_WIND      = 25        // m/s; physical sanity bound on |w|
-const MIN_AIRSPEED  = 5         // m/s; paraglider lower bound
-const MAX_AIRSPEED  = 20        // m/s; paraglider upper bound (full bar)
-const NEWTON_TOL    = 1e-4      // gradient norm cutoff
-const NEWTON_MAX_IT = 20
-const FD_EPS        = 0.05      // m/s, finite-diff step for Hessian
-const GRID_HALF     = 20        // m/s, +/- search box for grid fallback
-const GRID_STEP     = 4         // m/s, grid spacing
+// Order matters: first entry is canonical (consumed by core fits).
+const WIND_ALGOS_ALL = ['cosfit', 'cosine', 'closure', 'mean',
+                        'vfit', 'binned', 'resampled']
+const R_EARTH        = 6371000
+const HAMPEL_HALF    = 4
+const HAMPEL_K       = 3
+const HAMPEL_MIN     = 4
+const HAMPEL_MAD_MIN = 0.1
 
 
-// Mutates track in place: adds windX, windY, windVar, airSpeed
-// (Float32Array, length n, NaN where the fit was rejected).
-export const estimateWind = track => {
+// Build wind estimates for the named algorithms. Defaults to all
+// seven; pass a subset to skip work. The first entry of `algos` is
+// canonical (aliased to track.windX/Y/...) and is what core fits
+// consume.
+export const estimateWind = (track, algos = WIND_ALGOS_ALL) => {
   const n = track.lat.length
-  const windX    = new Float32Array(n).fill(NaN)
-  const windY    = new Float32Array(n).fill(NaN)
-  const windVar  = new Float32Array(n).fill(NaN)
-  const airSpeed = new Float32Array(n).fill(NaN)
+  track.windModels = []
 
-  if (n < WIND_WIN) {
-    track.windX = windX; track.windY = windY
-    track.windVar = windVar; track.airSpeed = airSpeed
+  if (n < 2 || !track.thermals?.length) {
+    const z = new Float32Array(n).fill(NaN)
+    track.windX = z; track.windY = z; track.windVar = z; track.airSpeed = z
+    for (const name of algos)
+      track.windModels.push({name, windX: z, windY: z, windVar: z, airSpeed: z})
     return
   }
 
-  // Per-fix ground-velocity components in local meters/sec, computed by
-  // centered finite difference. Use a single projection origin (mid lat)
-  // for the whole flight; over a few hundred km this is fine.
-  const lat0    = midLat(track)
+  const lat0    = track.lat[n >> 1]
   const cosLat0 = Math.cos(lat0)
-  const gx = new Float64Array(n)
-  const gy = new Float64Array(n)
-  computeGroundVelocity(track, lat0, cosLat0, gx, gy)
 
-  const half = WIND_WIN >> 1
-  let warm = null  // last successful (wx, wy)
+  const gx      = new Float64Array(n)
+  const gy      = new Float64Array(n)
+  const trackHd = new Float64Array(n)
+  computeGroundVelocity(track, cosLat0, gx, gy, trackHd)
 
-  for (let i = half; i < n - half; i++) {
-    const a = i - half
-    const b = i + half + 1   // half-open
+  for (const algo of algos) {
+    const fits = []
+    for (const [a, b] of track.thermals)
+      for (const f of runEstimator(algo, a, b, track, cosLat0, gx, gy, trackHd))
+        fits.push(f)
 
-    // Cumulative heading change inside window (using air-frame would
-    // require wind; ground-frame headings differ by an additive
-    // constant per fix from air-frame, but cumulative *change* is the
-    // same since wind is constant within the window).
-    if (cumHeadingChange(gx, gy, a, b) < MIN_HEAD) {
-      warm = null  // straight-flight stretch breaks warm-start chain
-      continue
+    const survivors = hampelFilter(fits)
+    const store = new WindStore()
+    for (const f of survivors) store.add(f.tCenter, f.alt, f.wx, f.wy, f.quality)
+
+    const windX    = new Float32Array(n).fill(NaN)
+    const windY    = new Float32Array(n).fill(NaN)
+    const windVar  = new Float32Array(n).fill(NaN)
+    const airSpeed = new Float32Array(n).fill(NaN)
+    for (let i = 0; i < n; i++) {
+      const r = store.getWind(track.t[i], track.ele[i])
+      if (!r.found) continue
+      windX[i]    = r.wx
+      windY[i]    = r.wy
+      windVar[i]  = 0
+      airSpeed[i] = Math.hypot(gx[i] - r.wx, gy[i] - r.wy)
     }
-
-    const seed = warm || gridSeed(gx, gy, a, b)
-    const fit  = newton(gx, gy, a, b, seed)
-    if (!fit || MAX_RESID < fit.s2) {
-      warm = null
-      continue
-    }
-    // Physical sanity: |wind| and recovered airspeed must be plausible.
-    if (MAX_WIND < Math.hypot(fit.wx, fit.wy)) {
-      warm = null
-      continue
-    }
-    const aHat = fittedAirspeed(gx, gy, a, b, fit.wx, fit.wy)
-    if (aHat < MIN_AIRSPEED || MAX_AIRSPEED < aHat) {
-      warm = null
-      continue
-    }
-
-    windX[i]    = fit.wx
-    windY[i]    = fit.wy
-    windVar[i]  = fit.s2
-    // Per-fix airspeed: |ground velocity at i - wind|. This is the
-    // value the hover panel will display. The AR(1) ML mean a_hat is
-    // the same up to small AR(1) shrinkage, but per-fix is more
-    // expressive (e.g. shows the small ~circle-phase modulation).
-    airSpeed[i] = Math.hypot(gx[i] - fit.wx, gy[i] - fit.wy)
-    warm = fit
+    track.windModels.push({name: algo, windX, windY, windVar, airSpeed})
   }
 
-  track.windX    = windX
-  track.windY    = windY
-  track.windVar  = windVar
-  track.airSpeed = airSpeed
+  // Canonical: cosfit (first entry).
+  const canon = track.windModels[0]
+  track.windX    = canon.windX
+  track.windY    = canon.windY
+  track.windVar  = canon.windVar
+  track.airSpeed = canon.airSpeed
 }
 
 
-const midLat = track => {
-  const n = track.lat.length
-  return track.lat[n >> 1]
-}
-
-
-// Centered finite-difference ground velocity, equirectangular projection.
-const computeGroundVelocity = (track, lat0, cosLat0, gx, gy) => {
-  const lat = track.lat
-  const lon = track.lon
-  const t   = track.t
-  const n   = lat.length
-  for (let i = 1; i < n - 1; i++) {
-    const dt = t[i + 1] - t[i - 1]
-    if (dt < 1e-6) continue
-    gx[i] = (lon[i + 1] - lon[i - 1]) * cosLat0 * R_EARTH / dt
-    gy[i] = (lat[i + 1] - lat[i - 1])           * R_EARTH / dt
-  }
-  // Endpoints: forward / backward diff, just so they have values for
-  // any window that touches the edges (only happens for tiny tracks).
-  if (1 < n) {
-    const dt0 = t[1] - t[0]
-    if (1e-6 < dt0) {
-      gx[0] = (lon[1] - lon[0]) * cosLat0 * R_EARTH / dt0
-      gy[0] = (lat[1] - lat[0])           * R_EARTH / dt0
-    }
-    const dtN = t[n - 1] - t[n - 2]
-    if (1e-6 < dtN) {
-      gx[n - 1] = (lon[n - 1] - lon[n - 2]) * cosLat0 * R_EARTH / dtN
-      gy[n - 1] = (lat[n - 1] - lat[n - 2])           * R_EARTH / dtN
-    }
+const runEstimator = (algo, a, b, track, cosLat0, gx, gy, trackHd) => {
+  const t = track.t, ele = track.ele
+  switch (algo) {
+    case 'cosfit':    return fitCirclesInSegmentCosfit(a, b, t, ele, gx, gy, trackHd)
+    case 'cosine':    return fitCirclesInSegment(a, b, t, ele, gx, gy, trackHd)
+    case 'closure':   return fitCirclesInSegmentClosure(a, b, t, ele,
+                                                        track.lat, track.lon, cosLat0,
+                                                        gx, gy, trackHd)
+    case 'mean':      return fitCirclesInSegmentMean(a, b, t, ele, gx, gy, trackHd)
+    case 'vfit':      return fitCirclesInSegmentVfit(a, b, t, ele, gx, gy, trackHd)
+    case 'binned':    return fitCirclesInSegmentBinned(a, b, t, ele, gx, gy, trackHd)
+    case 'resampled': return fitCirclesInSegmentResampled(a, b, t, ele, gx, gy, trackHd)
+    default: throw new Error(`unknown wind algo: ${algo}`)
   }
 }
 
 
-// Cumulative absolute heading-angle change in window [a, b).
-const cumHeadingChange = (gx, gy, a, b) => {
-  let cum  = 0
-  let prev = Math.atan2(gy[a], gx[a])
-  for (let i = a + 1; i < b; i++) {
-    const cur = Math.atan2(gy[i], gx[i])
-    let d = cur - prev
-    while (d <  -Math.PI) d += 2 * Math.PI
-    while (Math.PI <= d)  d -= 2 * Math.PI
-    cum  += Math.abs(d)
-    prev  = cur
+// Drop measurements whose 2D distance from the local median exceeds
+// HAMPEL_K · MAD. Window = HAMPEL_HALF neighbors each side, clipped
+// at array boundaries. MAD is floored at HAMPEL_MAD_MIN to avoid
+// rejecting legitimate small variations when neighbors happen to
+// agree closely. Returns a new array of survivors.
+const hampelFilter = fits => {
+  const n = fits.length
+  if (n < HAMPEL_MIN) return fits.slice()
+  const out = []
+  const dxBuf = new Float64Array(2 * HAMPEL_HALF)
+  const dyBuf = new Float64Array(2 * HAMPEL_HALF)
+  const distBuf = new Float64Array(2 * HAMPEL_HALF)
+  for (let i = 0; i < n; i++) {
+    const lo = Math.max(0, i - HAMPEL_HALF)
+    const hi = Math.min(n - 1, i + HAMPEL_HALF)
+    let m = 0
+    for (let j = lo; j <= hi; j++) {
+      if (j == i) continue
+      dxBuf[m] = fits[j].wx
+      dyBuf[m] = fits[j].wy
+      m++
+    }
+    if (m < HAMPEL_MIN) {out.push(fits[i]); continue}
+    const medX = median(dxBuf, m)
+    const medY = median(dyBuf, m)
+    for (let k = 0; k < m; k++)
+      distBuf[k] = Math.hypot(dxBuf[k] - medX, dyBuf[k] - medY)
+    const mad = Math.max(HAMPEL_MAD_MIN, median(distBuf, m))
+    const dev = Math.hypot(fits[i].wx - medX, fits[i].wy - medY)
+    if (dev <= HAMPEL_K * mad) out.push(fits[i])
   }
-  return cum
+  return out
 }
 
 
-// Mean ground-velocity in window: a reasonable seed when no warm-start.
-// (The MLE for wind in the constant-airspeed limit is the centroid of
-// the velocity-plane points, which is the mean.)
-const meanSeed = (gx, gy, a, b) => {
-  let sx = 0, sy = 0
-  for (let i = a; i < b; i++) {sx += gx[i]; sy += gy[i]}
-  const m = b - a
-  return {wx: sx / m, wy: sy / m}
+// Median of the first `len` values of a (the buffer may have stale
+// values past len). Sorts in place. Linear-time selection would be
+// faster but len is small (≤8).
+const median = (a, len) => {
+  const copy = a.slice(0, len)
+  copy.sort((p, q) => p - q)
+  const mid = len >> 1
+  return len % 2 ? copy[mid] : 0.5 * (copy[mid - 1] + copy[mid])
 }
 
 
-// Coarse grid search around mean, refined locally; used as a robust
-// initial point when warm-start is unavailable. Returns {wx, wy}.
-const gridSeed = (gx, gy, a, b) => {
-  const c = meanSeed(gx, gy, a, b)
-  let best = {wx: c.wx, wy: c.wy, s2: residual(gx, gy, a, b, c.wx, c.wy)}
-  for (let dy = -GRID_HALF; dy <= GRID_HALF; dy += GRID_STEP)
-    for (let dx = -GRID_HALF; dx <= GRID_HALF; dx += GRID_STEP) {
-      const wx = c.wx + dx, wy = c.wy + dy
-      const s2 = residual(gx, gy, a, b, wx, wy)
-      if (s2 < best.s2) best = {wx, wy, s2}
-    }
-  return {wx: best.wx, wy: best.wy}
-}
-
-
-// Newton's method with line search. Returns {wx, wy, s2} or null.
-const newton = (gx, gy, a, b, seed) => {
-  let wx = seed.wx
-  let wy = seed.wy
-  for (let iter = 0; iter < NEWTON_MAX_IT; iter++) {
-    const g = gradient(gx, gy, a, b, wx, wy)
-    const gnorm = Math.hypot(g.gx, g.gy)
-    if (gnorm < NEWTON_TOL) {
-      return {wx, wy, s2: residual(gx, gy, a, b, wx, wy)}
-    }
-
-    // Finite-difference Hessian (2x2 symmetric).
-    const e   = FD_EPS
-    const gpx = gradient(gx, gy, a, b, wx + e, wy)
-    const gmx = gradient(gx, gy, a, b, wx - e, wy)
-    const gpy = gradient(gx, gy, a, b, wx, wy + e)
-    const gmy = gradient(gx, gy, a, b, wx, wy - e)
-    const h00 = (gpx.gx - gmx.gx) / (2 * e)
-    const h11 = (gpy.gy - gmy.gy) / (2 * e)
-    const h01 = ((gpx.gy - gmx.gy) / (2 * e)
-               + (gpy.gx - gmy.gx) / (2 * e)) / 2
-
-    // Newton step: dW = -H^{-1} g
-    const det = h00 * h11 - h01 * h01
-    if (Math.abs(det) < 1e-9) return null
-    const dx = -( h11 * g.gx - h01 * g.gy) / det
-    const dy = -(-h01 * g.gx + h00 * g.gy) / det
-
-    // Backtracking line search on residual.
-    const s2cur = residual(gx, gy, a, b, wx, wy)
-    let step = 1
-    let nx, ny, s2new
-    for (let k = 0; k < 10; k++) {
-      nx = wx + step * dx
-      ny = wy + step * dy
-      s2new = residual(gx, gy, a, b, nx, ny)
-      if (s2new < s2cur) break
-      step *= 0.5
-    }
-    if (!(s2new < s2cur)) return null
-    wx = nx; wy = ny
+const computeGroundVelocity = (track, cosLat0, gx, gy, trackHd) => {
+  const lat = track.lat, lon = track.lon, t = track.t
+  const n = lat.length
+  for (let i = 0; i < n; i++) {
+    const iPrev = 0 < i     ? i - 1 : i
+    const iNext = i < n - 1 ? i + 1 : i
+    const dt = t[iNext] - t[iPrev]
+    if (dt <= 0) {gx[i] = 0; gy[i] = 0; trackHd[i] = 0; continue}
+    const dx = (lon[iNext] - lon[iPrev]) * cosLat0 * R_EARTH / dt
+    const dy = (lat[iNext] - lat[iPrev]) * R_EARTH / dt
+    gx[i] = dx
+    gy[i] = dy
+    trackHd[i] = Math.atan2(dx, dy)            // 0 = north, π/2 = east
   }
-  return {wx, wy, s2: residual(gx, gy, a, b, wx, wy)}
-}
-
-
-// Recovered airspeed mean a_hat(w) (Weinzierl eq. 6) for sanity checking.
-const fittedAirspeed = (gx, gy, a, b, wx, wy) => {
-  const n = b - a
-  const omp = 1 - WIND_PHI
-  let first = 0, last = 0, interior = 0
-  for (let i = a; i < b; i++) {
-    const al = Math.hypot(gx[i] - wx, gy[i] - wy)
-    if (i == a)         first    = al
-    else if (i == b - 1) last    = al
-    else                interior += al
-  }
-  return (first + last + omp * interior) / (2 + (n - 2) * omp)
-}
-
-
-// AR(1) airspeed-residual variance s^2(G, w) per Weinzierl eq. 7.
-const residual = (gx, gy, a, b, wx, wy) => {
-  const n = b - a
-  if (n < 2) return Infinity
-  const phi  = WIND_PHI
-  const omp  = 1 - phi
-  const omp2 = 1 - phi * phi
-
-  // alpha_i and a_hat (eq. 6).
-  let alphaPrev = 0
-  let alphaFirst = 0
-  let alphaLast  = 0
-  let interiorSum = 0
-  for (let i = a; i < b; i++) {
-    const dx    = gx[i] - wx
-    const dy    = gy[i] - wy
-    const alpha = Math.hypot(dx, dy)
-    if (i == a)         alphaFirst = alpha
-    else if (i == b - 1) alphaLast = alpha
-    else                interiorSum += alpha
-    alphaPrev = alpha
-  }
-  void alphaPrev
-  const aHat = (alphaFirst + alphaLast + omp * interiorSum)
-             / (2 + (n - 2) * omp)
-
-  // Residuals.
-  let sumSq = 0
-  alphaPrev = 0
-  for (let i = a; i < b; i++) {
-    const dx    = gx[i] - wx
-    const dy    = gy[i] - wy
-    const alpha = Math.hypot(dx, dy)
-    if (i == a) {
-      const e1 = alpha - aHat
-      sumSq += e1 * e1 * omp2
-    }
-    else {
-      const ei = alpha - (omp * aHat + phi * alphaPrev)
-      sumSq += ei * ei
-    }
-    alphaPrev = alpha
-  }
-  return sumSq / (n - 1)
-}
-
-
-// Gradient of s^2 with respect to (wx, wy). Returns {gx, gy}.
-//
-// d alpha_i / d w = -(g_i - w) / alpha_i           (when alpha_i > 0)
-// d a_hat / d w   = [d alpha_1 / d w + d alpha_n / d w
-//                    + (1-phi) sum d alpha_i / d w] / [2 + (n-2)(1-phi)]
-// e_1 = alpha_1 - a_hat;  d e_1 / d w = d alpha_1 / d w - d a_hat / d w
-// e_i = alpha_i - (1-phi) a_hat - phi alpha_{i-1}  (i >= 2)
-//   d e_i / d w = d alpha_i / d w
-//                - (1-phi) d a_hat / d w
-//                - phi d alpha_{i-1} / d w
-// d s^2 / d w  = (2 / (n-1)) [ e_1 (1-phi^2) d e_1 / d w
-//                              + sum_{i>=2} e_i d e_i / d w ]
-const gradient = (gx, gy, a, b, wx, wy) => {
-  const n = b - a
-  const phi  = WIND_PHI
-  const omp  = 1 - phi
-  const omp2 = 1 - phi * phi
-  const denom = 2 + (n - 2) * omp
-
-  // Pass 1: collect alpha_i, d alpha_i / d w, and a_hat.
-  const alpha  = new Float64Array(n)
-  const dAdwx  = new Float64Array(n)  // d alpha_i / d wx
-  const dAdwy  = new Float64Array(n)
-  let interiorSum = 0
-  for (let k = 0; k < n; k++) {
-    const i  = a + k
-    const dx = gx[i] - wx
-    const dy = gy[i] - wy
-    const al = Math.hypot(dx, dy)
-    alpha[k] = al
-    if (al < 1e-9) {
-      dAdwx[k] = 0
-      dAdwy[k] = 0
-    }
-    else {
-      dAdwx[k] = -dx / al
-      dAdwy[k] = -dy / al
-    }
-    if (k != 0 && k != n - 1) interiorSum += al
-  }
-  const aHat = (alpha[0] + alpha[n - 1] + omp * interiorSum) / denom
-  // d a_hat / d w
-  let sumDx = dAdwx[0] + dAdwx[n - 1]
-  let sumDy = dAdwy[0] + dAdwy[n - 1]
-  let intDx = 0, intDy = 0
-  for (let k = 1; k < n - 1; k++) {intDx += dAdwx[k]; intDy += dAdwy[k]}
-  const daHdwx = (sumDx + omp * intDx) / denom
-  const daHdwy = (sumDy + omp * intDy) / denom
-
-  // Pass 2: accumulate gradient.
-  let g0 = 0, g1 = 0
-  // i = 0 term
-  {
-    const e1 = alpha[0] - aHat
-    const dEx = dAdwx[0] - daHdwx
-    const dEy = dAdwy[0] - daHdwy
-    g0 += omp2 * e1 * dEx
-    g1 += omp2 * e1 * dEy
-  }
-  for (let k = 1; k < n; k++) {
-    const ei  = alpha[k] - omp * aHat - phi * alpha[k - 1]
-    const dEx = dAdwx[k] - omp * daHdwx - phi * dAdwx[k - 1]
-    const dEy = dAdwy[k] - omp * daHdwy - phi * dAdwy[k - 1]
-    g0 += ei * dEx
-    g1 += ei * dEy
-  }
-  const scale = 2 / (n - 1)
-  return {gx: g0 * scale, gy: g1 * scale}
 }

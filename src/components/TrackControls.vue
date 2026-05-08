@@ -14,6 +14,7 @@ export default {
     onlyTrackId:       {default: null},
     collapsed:         Boolean,
     parseErrors:       {type: Array, default: () => []},
+    thermalModel:      {type: String, default: ''},
   },
 
   emits: [
@@ -184,6 +185,8 @@ export default {
         .errors(v-if='parseErrors.length')
           .error(v-for='e in parseErrors', :key='e.name')
             | {{ e.name }}: {{ e.msg }}
+        .debug(v-if='thermalModel')
+          | thermal: {{ thermalModel }}
 
       section.tracks-section(v-if='flights.length')
         h3 {{ $t('Tracks') }}
@@ -348,6 +351,12 @@ export default {
 
     .error
       margin-top 2px
+
+  .debug
+    margin-top 6px
+    color #888
+    font-size 11px
+    font-family monospace
 
   .action-row
     display flex

@@ -422,12 +422,26 @@ export class Track {
     if (this.windY)        this.windY        = sliceMask(this.windY,        Float32Array)
     if (this.windVar)      this.windVar      = sliceMask(this.windVar,      Float32Array)
     if (this.airSpeed)     this.airSpeed     = sliceMask(this.airSpeed,     Float32Array)
+    if (this.inCircle)     this.inCircle     = sliceMask(this.inCircle,     Uint8Array)
     if (this.coreX)        this.coreX        = sliceMask(this.coreX,        Float32Array)
     if (this.coreY)        this.coreY        = sliceMask(this.coreY,        Float32Array)
     if (this.coreStrength) this.coreStrength = sliceMask(this.coreStrength, Float32Array)
     if (this.coreRadius)   this.coreRadius   = sliceMask(this.coreRadius,   Float32Array)
     if (this.coreVar)      this.coreVar      = sliceMask(this.coreVar,      Float32Array)
     if (this.coreResid)    this.coreResid    = sliceMask(this.coreResid,    Float32Array)
+    // Same set across all entries in the thermalModels list — the
+    // canonical track.coreX/Y/... above is just an alias to the active
+    // entry's fields, so we slice each entry's fields independently.
+    if (this.thermalModels) for (const m of this.thermalModels) {
+      for (const k of ['coreX', 'coreY', 'coreStrength', 'coreRadius',
+                       'coreVar', 'coreResid'])
+        if (m[k]) m[k] = sliceMask(m[k], Float32Array)
+    }
+    // Wind models likewise — each holds its own per-fix arrays.
+    if (this.windModels) for (const m of this.windModels) {
+      for (const k of ['windX', 'windY', 'windVar', 'airSpeed'])
+        if (m[k]) m[k] = sliceMask(m[k], Float32Array)
+    }
 
     // Remap segment endpoints. If a boundary fix was dropped, round
     // outward to the nearest kept index so the segment still fully
@@ -489,6 +503,8 @@ export class Track {
       coreStrength: this.coreStrength, coreRadius: this.coreRadius,
       coreVar: this.coreVar,
       coreResid: this.coreResid,
+      thermalModels: this.thermalModels,
+      windModels:    this.windModels,
       thermals: this.thermals, glides: this.glides, dives: this.dives,
       geoidOffset: this.geoidOffset,
     }
@@ -527,6 +543,8 @@ export class Track {
     track.coreRadius   = p.coreRadius   || null
     track.coreVar      = p.coreVar      || null
     track.coreResid    = p.coreResid    || null
+    track.thermalModels = p.thermalModels || []
+    track.windModels    = p.windModels    || []
     track.thermals = p.thermals
     track.glides   = p.glides
     track.dives    = p.dives
