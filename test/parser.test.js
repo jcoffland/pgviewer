@@ -56,7 +56,7 @@ describe('parseIgc on synthetic minimal file', () => {
       'B1101455206400N00006300WA0000000570',
     ].join('\n')
     const t = parseIgc(noPress)
-    expect(t.ele[0]).toBe(558)
+    expect(t.ele[0]).toBeCloseTo(558, 0)
   })
 
   it('falls back to pressure when GPS is missing', () => {
@@ -67,7 +67,7 @@ describe('parseIgc on synthetic minimal file', () => {
       'B1101455206400N00006300WA0060000000',
     ].join('\n')
     const t = parseIgc(noGps)
-    expect(t.ele[0]).toBe(587)
+    expect(t.ele[0]).toBeCloseTo(587, 0)
   })
 
   it('parses date from HFDTE', () => {
@@ -81,7 +81,9 @@ describe('parseIgc on synthetic minimal file', () => {
   it('parses lat/lon correctly', () => {
     const t = parseIgc(igc, 'synth.igc')
     // 5206343N → 52° 06.343' N → 52 + 6.343/60 ≈ 52.10572°
-    const close = (a, b, eps = 1e-5) => Math.abs(a - b) < eps
+    // _filter Kalman smoother shifts each axis by sub-meter amounts —
+    // ~1e-5 deg ≈ 1m, so 1e-4 (≈10m) is a comfortable tolerance.
+    const close = (a, b, eps = 1e-4) => Math.abs(a - b) < eps
     expect(close(t.latDeg(0), 52.10572)).toBe(true)
     // 00006198W → 0° 06.198' W → -(0 + 6.198/60) ≈ -0.10330°
     expect(close(t.lonDeg(0), -0.10330)).toBe(true)

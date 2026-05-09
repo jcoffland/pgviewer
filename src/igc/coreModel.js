@@ -46,7 +46,8 @@ const INIT_AHEAD       = 30          // place core 30m ahead of pilot at start
 // Hard bounds on R after each update. Without these the EKF can drive
 // R toward zero (math blows up) or to absurd values on bad data.
 const R_MIN            = 20
-const R_MAX            = 300
+const R_MAX            = 500
+export const R_SCALE   = 2.0         // post-hoc scaling on stored coreRadius
 
 const R_EARTH          = 6371000
 const MIN_FIXES        = 4
@@ -64,6 +65,7 @@ const POLAR_A          = 0.001
 const POLAR_B          = 3.1
 const FALLBACK_V       = 10          // m/s, used when track.airSpeed[i] is NaN
 const MIN_V            = 6           // floor on airspeed for polar (no div-zero)
+const SINK_CONST       = 1.5         // m/s; constant sink approximation for paraglider thermalling
 
 
 // Mutates track in place: adds coreX, coreY, coreStrength, coreRadius,
@@ -199,7 +201,7 @@ const runSegment = (track, a, b, cosLat0,
     const y  = Xf[x4 + 3]
     const predicted = W * Math.exp(-(x*x + y*y) / (R*R))
     coreStrength[i] = W
-    coreRadius[i]   = R
+    coreRadius[i]   = Math.min(R * R_SCALE, R_MAX)
     coreX[i]        = x
     coreY[i]        = y
     coreVar[i]      = Pf[k * 16 + 10] + Pf[k * 16 + 15]
@@ -311,62 +313,14 @@ const computeAirSteps = (track, a, b, cosLat0, stepX, stepY) => {
 // Both kinetic-energy and polar-sink corrections use a centered-difference
 // estimate; missing airspeed falls back to FALLBACK_V. Returns Float64Array
 // length m = b - a + 1.
+// Constant-sink netto: see comment in gradCore.js. stepX/stepY unused.
 const computeNettoRate = (track, a, b, stepX, stepY) => {
-  const ele = track.ele, t = track.t, aspd = track.airSpeed
+  const climb = track.climb
   const m = b - a + 1
   const out = new Float64Array(m)
-  // For each interior fix, dh/dt centered, dv/dt centered, yaw rate from
-  // the air-step vectors (already wind-corrected: stepX[k] is air-frame
-  // displacement i->i+1).
   for (let k = 0; k < m; k++) {
-    const i = a + k
-    // Time deltas with neighbour bounds.
-    const iPrev = 0 < k ? i - 1 : i
-    const iNext = k < m - 1 ? i + 1 : i
-    const dt = t[iNext] - t[iPrev]
-    if (dt < 1e-6) { out[k] = 0; continue }
-    const dh = (ele[iNext] - ele[iPrev]) / dt
-
-    // Airspeed for kinetic and polar terms.
-    let v = aspd ? aspd[i] : NaN
-    if (!Number.isFinite(v) || v < MIN_V) v = FALLBACK_V
-
-    // Kinetic-energy rate: v * dv/dt / g.
-    let vPrev = aspd ? aspd[iPrev] : NaN
-    let vNext = aspd ? aspd[iNext] : NaN
-    if (!Number.isFinite(vPrev)) vPrev = v
-    if (!Number.isFinite(vNext)) vNext = v
-    const dvdt = (vNext - vPrev) / dt
-    const ke   = v * dvdt / G
-
-    // Bank angle from yaw rate of air-frame velocity.
-    // step indices: stepX[k-1] is i-1 -> i, stepX[k] is i -> i+1.
-    // Use bracketing pair where available.
-    let phi = 0
-    if (0 < k && k < m - 1) {
-      const ax = stepX[k - 1], ay = stepY[k - 1]
-      const bx = stepX[k    ], by = stepY[k    ]
-      const aLen = Math.hypot(ax, ay)
-      const bLen = Math.hypot(bx, by)
-      if (1e-3 < aLen && 1e-3 < bLen) {
-        // Signed yaw rate: cross product / (|a|*|b|*dt) gives sin(dtheta)/dt
-        // ≈ dtheta/dt for small angles. Use atan2 for robustness.
-        const cross = ax * by - ay * bx
-        const dot   = ax * bx + ay * by
-        const dtheta = Math.atan2(cross, dot)
-        const yawRate = dtheta / dt           // rad/s
-        const tanPhi  = yawRate * v / G
-        phi = Math.atan(tanPhi)
-      }
-    }
-
-    // Polar sink. Bound bank to keep cos^2 from going to zero.
-    let cosPhi = Math.cos(phi)
-    if (cosPhi < 0.5) cosPhi = 0.5            // cap at 60 deg equivalent
-    const cos2 = cosPhi * cosPhi
-    const sink = POLAR_A * v * v * v + POLAR_B / (v * cos2)
-
-    out[k] = dh + ke + sink
+    const c = climb[a + k]
+    out[k] = Number.isFinite(c) ? c + SINK_CONST : 0
   }
   return out
 }

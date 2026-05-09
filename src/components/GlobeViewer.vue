@@ -30,10 +30,13 @@ const TOGGLE_MAP = {
   showRoute:     'route',
 }
 
-// UI flag → primitive-group name. Primitive groups are custom Cesium
-// geometries (e.g. the oblique thermal cylinders) rather than entities.
+// UI flag → primitive-group names. Primitive groups are custom Cesium
+// geometries (e.g. the oblique thermal cylinders + the per-vertex-colored
+// centerline polylines) rather than entities. One flag can drive multiple
+// groups; the showThermals toggle covers both the cylinder mesh and the
+// centerline.
 const PRIM_TOGGLE_MAP = {
-  showThermals: 'thermalCylinders',
+  showThermals: ['thermalCylinders', 'thermalCenters'],
 }
 
 
@@ -87,8 +90,10 @@ export default {
     flights:           {type: Array, required: true},
     selectedId:        {default: null},
     primaryColoring:   {type: String, default: 'climb'},
+    coloringScope:     {type: String, default: 'selected'},
     showShadow:        Boolean,
     showOnlySelected:  Boolean,
+    showOnlyCores:     Boolean,
     showWaypoints:     Boolean,
     showThermals:      Boolean,
     showGlides:        Boolean,
@@ -196,8 +201,10 @@ export default {
     flights:           {handler: 'syncFlights', deep: false},
     selectedId:        'syncFlights',
     primaryColoring:   'syncFlights',
+    coloringScope:     'syncFlights',
     showShadow:        'syncVisibility',
     showOnlySelected:  'syncVisibility',
+    showOnlyCores:     'syncVisibility',
     showWaypoints:     'syncVisibility',
     showThermals:      'syncVisibility',
     showGlides:        'syncVisibility',
@@ -210,9 +217,12 @@ export default {
   },
 
   methods: {
-    // Coloring mode for a flight: the user-chosen primary mode if it's
-    // the selected flight, otherwise plain solid color.
+    // Coloring mode for a flight. In 'all' scope every visible flight
+    // uses the chosen coloring (useful for comparing thermals across
+    // multiple tracks). In 'selected' scope (default) only the selected
+    // flight gets the chosen coloring; others render solid.
     coloringFor(f) {
+      if (this.coloringScope == 'all') return this.primaryColoring
       return f.id == this.selectedId ? this.primaryColoring : 'solid_color'
     },
 
@@ -244,7 +254,8 @@ export default {
         idsSig             != this._prevIdsSig    ||
         hiddenSig          != this._prevHiddenSig ||
         this.selectedId    != this._prevSelected  ||
-        this.primaryColoring != this._prevColoring
+        this.primaryColoring != this._prevColoring ||
+        this.coloringScope != this._prevColoringScope
       const addedAny = this.flights.some(f => !this.layers.has(f.id))
 
       // Recompute aggregate scales only when the flight set membership
@@ -304,10 +315,11 @@ export default {
       // hit when many flights load at once.
       this.ensureSelectedTerrain()
 
-      this._prevIdsSig    = idsSig
-      this._prevHiddenSig = hiddenSig
-      this._prevSelected  = this.selectedId
-      this._prevColoring  = this.primaryColoring
+      this._prevIdsSig         = idsSig
+      this._prevHiddenSig      = hiddenSig
+      this._prevSelected       = this.selectedId
+      this._prevColoring       = this.primaryColoring
+      this._prevColoringScope  = this.coloringScope
     },
 
 
@@ -441,8 +453,14 @@ export default {
         layer.setSelected(isSelected ? this.selected : EMPTY_SELECTION)
         for (const [flag, group] of Object.entries(TOGGLE_MAP))
           layer.setEntityGroupVisible(group, isSelected && this[flag])
-        for (const [flag, group] of Object.entries(PRIM_TOGGLE_MAP))
-          layer.setPrimitiveGroupVisible(group, isSelected && this[flag])
+        for (const [flag, groups] of Object.entries(PRIM_TOGGLE_MAP))
+          for (const group of groups) {
+            let v = isSelected && this[flag]
+            // "Show only cores" hides the cylinder body but keeps the
+            // colored centerline polylines visible.
+            if (group == 'thermalCylinders' && this.showOnlyCores) v = false
+            layer.setPrimitiveGroupVisible(group, v)
+          }
         if (isSelected) layer.applyMetricFilter(filter)
       }
     },

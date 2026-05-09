@@ -20,7 +20,8 @@
 const INIT_W           = 3.0
 const INIT_R           = 80
 const R_MIN            = 20
-const R_MAX            = 300
+const R_MAX            = 500
+const R_SCALE          = 2.0             // post-hoc scaling on stored coreRadius
 const R_PRIOR          = 80                // soft prior pull
 const R_PRIOR_WEIGHT   = 0.05              // residual std-dev for the prior
 const W_PRIOR          = 2.5
@@ -33,6 +34,7 @@ const POLAR_A          = 0.001
 const POLAR_B          = 3.1
 const FALLBACK_V       = 10
 const MIN_V            = 6
+const SINK_CONST       = 1.5              // m/s; constant sink approximation for paraglider thermalling
 const R_VARIO          = 0.7              // matches coreModel.js, used for fallback sigma²
 
 const MAX_ITER         = 25
@@ -206,7 +208,7 @@ const runSegment = (track, a, b, cosLat0,
     const dy = r.yc - wpy[j]
     const e  = Math.exp(-(dx*dx + dy*dy) / (r.R * r.R))
     coreStrength[i] = r.W
-    coreRadius[i]   = r.R
+    coreRadius[i]   = Math.min(r.R * R_SCALE, R_MAX)
     coreX[i]        = dx
     coreY[i]        = dy
     coreVar[i]      = xyVar
@@ -404,50 +406,14 @@ const computeAirSteps = (track, a, b, cosLat0, stepX, stepY) => {
 }
 
 
+// Constant-sink netto: see comment in gradCore.js. stepX/stepY unused.
 const computeNettoRate = (track, a, b, stepX, stepY) => {
-  const ele = track.ele, t = track.t, aspd = track.airSpeed
+  const climb = track.climb
   const m = b - a + 1
   const out = new Float64Array(m)
   for (let k = 0; k < m; k++) {
-    const i = a + k
-    const iPrev = 0 < k ? i - 1 : i
-    const iNext = k < m - 1 ? i + 1 : i
-    const dt = t[iNext] - t[iPrev]
-    if (dt < 1e-6) {out[k] = 0; continue}
-    const dh = (ele[iNext] - ele[iPrev]) / dt
-
-    let v = aspd ? aspd[i] : NaN
-    if (!Number.isFinite(v) || v < MIN_V) v = FALLBACK_V
-
-    let vPrev = aspd ? aspd[iPrev] : NaN
-    let vNext = aspd ? aspd[iNext] : NaN
-    if (!Number.isFinite(vPrev)) vPrev = v
-    if (!Number.isFinite(vNext)) vNext = v
-    const dvdt = (vNext - vPrev) / dt
-    const ke   = v * dvdt / G
-
-    let phi = 0
-    if (0 < k && k < m - 1) {
-      const ax = stepX[k - 1], ay = stepY[k - 1]
-      const bx = stepX[k    ], by = stepY[k    ]
-      const aLen = Math.hypot(ax, ay)
-      const bLen = Math.hypot(bx, by)
-      if (1e-3 < aLen && 1e-3 < bLen) {
-        const cross = ax * by - ay * bx
-        const dot   = ax * bx + ay * by
-        const dtheta = Math.atan2(cross, dot)
-        const yawRate = dtheta / dt
-        const tanPhi  = yawRate * v / G
-        phi = Math.atan(tanPhi)
-      }
-    }
-
-    let cosPhi = Math.cos(phi)
-    if (cosPhi < 0.5) cosPhi = 0.5
-    const cos2 = cosPhi * cosPhi
-    const sink = POLAR_A * v * v * v + POLAR_B / (v * cos2)
-
-    out[k] = dh + ke + sink
+    const c = climb[a + k]
+    out[k] = Number.isFinite(c) ? c + SINK_CONST : 0
   }
   return out
 }

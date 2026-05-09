@@ -64,20 +64,18 @@ export default {
         const [a, b] = t.thermals[s]
         const dt   = t.t[b] - t.t[a]
         const dz   = t.ele[b] - t.ele[a]
-        let wSum = 0, rSum = 0, dSum = 0, resSum = 0, n = 0
+        let wSum = 0, rSum = 0, dSum = 0, n = 0
         let wMax = -Infinity
         for (let i = a; i <= b; i++) {
           const W = t.coreStrength ? t.coreStrength[i] : NaN
           const R = t.coreRadius   ? t.coreRadius[i]   : NaN
           const cx = t.coreX ? t.coreX[i] : NaN
           const cy = t.coreY ? t.coreY[i] : NaN
-          const re = t.coreResid ? t.coreResid[i] : NaN
           if (!Number.isFinite(W)) continue
           wSum += W; if (wMax < W) wMax = W
           if (Number.isFinite(R))  rSum   += R
           if (Number.isFinite(cx) && Number.isFinite(cy))
             dSum += Math.hypot(cx, cy)
-          if (Number.isFinite(re)) resSum += Math.abs(re)
           n++
         }
         out[s] = {
@@ -89,7 +87,6 @@ export default {
           wMax:     wMax == -Infinity ? NaN : wMax,
           rMean:    n ? rSum / n : NaN,
           dMean:    n ? dSum / n : NaN,
-          residMed: n ? resSum / n : NaN,
         }
       }
       return out
@@ -192,18 +189,16 @@ export default {
     seriesDefs() {
       const k = this.activeRow ? this.activeRow.kind : 'thermal'
       if (k == 'thermal') return [
-        {key: 'climb', label: this.$t('Climb'),     color: '#7ac', scale: 'y',  unit: 'm/s',
-         tip: 'Raw GPS-derived vertical speed of the aircraft (m/s)'},
         {key: 'netto', label: this.$t('Therm Vel'), color: '#ec5', scale: 'y',  unit: 'm/s',
-         tip: "Air's vertical velocity at the pilot's location: climb + total-energy correction + paraglider polar sink (m/s)"},
+         tip: "Air's vertical velocity at the pilot's location: smoothed climb plus a constant sink approximation (m/s)"},
         {key: 'w',     label: this.$t('Strength'),  color: '#e55', scale: 'y',  unit: 'm/s',
          tip: 'EKF estimate of thermal core strength (m/s)'},
         {key: 'r',     label: this.$t('Radius'),    color: '#5b8', scale: 'y2', unit: 'm',
          tip: 'EKF estimate of thermal radius (Gaussian sigma, m)'},
         {key: 'dist',  label: this.$t('Core dist'), color: '#a8e', scale: 'y2', unit: 'm',
          tip: 'Distance from pilot to estimated core position (m)'},
-        {key: 'resid', label: this.$t('Fit'),       color: '#888', scale: 'y',  unit: 'm/s',
-         tip: 'Predicted Therm Vel minus observed (m/s)'},
+        {key: 'wind',  label: this.$t('Wind'),      color: '#0bd', scale: 'y',  unit: 'm/s',
+         tip: "Estimated wind speed at the pilot's altitude (m/s)"},
       ]
       // Glides / dives share the same shape: speed + climb.
       return [
@@ -225,6 +220,17 @@ export default {
       }
       this.seriesDefs.forEach((s, k) => {
         const v = cd[k + 1][i]
+        if (s.key == 'wind') {
+          const f = this.selectedFlight
+          const t = f && f.track
+          const idx = this.activeRow ? this.activeRow.a + i : -1
+          const wx = t && t.windX ? t.windX[idx] : NaN
+          const wy = t && t.windY ? t.windY[idx] : NaN
+          if (Number.isFinite(wx) && Number.isFinite(wy))
+            out[s.key] = `${Math.hypot(wx, wy).toFixed(1)} m/s @ ${this.windDir(wx, wy)}`
+          else out[s.key] = '—'
+          return
+        }
         if (v == null || !Number.isFinite(v)) out[s.key] = '—'
         else if (s.unit == 'm' || s.unit == 'km/h')
           out[s.key] = `${Math.round(v)} ${s.unit}`
@@ -357,6 +363,13 @@ export default {
       return ld.toFixed(1)
     },
 
+    // Format wind vector (east, north components in m/s) as the
+    // meteorological "from" direction in degrees east of north.
+    windDir(wx, wy) {
+      const fromDeg = (Math.atan2(-wx, -wy) * 180 / Math.PI + 360) % 360
+      return `${Math.round(fromDeg)}\u00b0`
+    },
+
     rebuild() {
       this.$nextTick(() => {
         if (this.ro && this.$refs.container) this.ro.observe(this.$refs.container)
@@ -380,30 +393,33 @@ export default {
 
       let data
       if (r.kind == 'thermal') {
-        const climb = new Array(m), netto = new Array(m)
+        const netto = new Array(m)
         const wArr  = new Array(m), rArr  = new Array(m)
-        const dArr  = new Array(m), resArr = new Array(m)
+        const dArr  = new Array(m)
+        const windArr = new Array(m)
         for (let k = 0; k < m; k++) {
           const i  = a + k
-          climb[k] = Number.isFinite(t.climb[i]) ? t.climb[i] : null
           const W  = t.coreStrength ? t.coreStrength[i] : NaN
           const R  = t.coreRadius   ? t.coreRadius[i]   : NaN
           const cx = t.coreX ? t.coreX[i] : NaN
           const cy = t.coreY ? t.coreY[i] : NaN
           const re = t.coreResid ? t.coreResid[i] : NaN
+          const wx = t.windX ? t.windX[i] : NaN
+          const wy = t.windY ? t.windY[i] : NaN
           wArr[k]   = Number.isFinite(W) ? W : null
           rArr[k]   = Number.isFinite(R) ? R : null
           const dist = Number.isFinite(cx) && Number.isFinite(cy)
             ? Math.hypot(cx, cy) : null
           dArr[k]   = dist
-          resArr[k] = Number.isFinite(re) ? re : null
+          windArr[k] = Number.isFinite(wx) && Number.isFinite(wy)
+            ? Math.hypot(wx, wy) : null
           if (Number.isFinite(W) && Number.isFinite(R) && dist != null
               && Number.isFinite(re)) {
             const pred = W * Math.exp(-(dist * dist) / (R * R))
             netto[k] = pred - re
           } else netto[k] = null
         }
-        data = [x, climb, netto, wArr, rArr, dArr, resArr]
+        data = [x, netto, wArr, rArr, dArr, windArr]
       }
       else {
         // Glide / dive: speed (km/h) and climb (m/s).
@@ -560,9 +576,6 @@ export default {
       .info-row(:title='"Average distance from pilot to estimated core"')
         span.k {{ $t('Mean Core dist') }}
         span.v {{ Number.isFinite(activeRow.dMean) ? Math.round(activeRow.dMean) + ' m' : '—' }}
-      .info-row(:title='"Mean absolute model residual"')
-        span.k {{ $t('Fit') }}
-        span.v {{ Number.isFinite(activeRow.residMed) ? activeRow.residMed.toFixed(2) + ' m/s' : '—' }}
     .info.item(v-else-if='activeRow && activeRow.kind == "glide"')
       .info-title {{ $t('Glide') }} {{ activeRow.index + 1 }}
       .info-row(:title='"Altitude at glide start"')

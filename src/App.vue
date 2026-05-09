@@ -9,6 +9,7 @@ import {Track}        from './igc/track.js'
 import {COLORINGS}    from './igc/colorings.js'
 import {pack, unpack} from './share/bundle.js'
 import {uploadBlob, fetchById} from './share/backend.js'
+import * as igcStore   from './util/igcStore.js'
 import {LANGUAGES, setLang}    from './i18n/index.js'
 import {Maximize, Minimize, Crosshair, Settings, Info}
   from 'lucide-vue-next'
@@ -50,22 +51,22 @@ export default {
     return {
       flights:           [],
       showShadow:        false,
-      // When true, the 3D view shows only the metric item (thermal /
-      // glide / dive) currently active in the unified Metrics list.
-      // Selecting nothing (metricKind == null) falls back to showing
-      // all items so the default first-load view isn't empty.
+      // When true, the 3D view "solos" the selected flight: hides every
+      // other flight entirely, AND within the selected flight hides
+      // every metric item (thermal / glide / dive) except the currently
+      // active one. With no flight selected this is a no-op; with a
+      // flight but no metric selected, the soloed flight shows all its
+      // metrics. Toggleable via the 'O' key.
       showOnlySelected:  true,
+      // When true, the thermal cylinder bodies are hidden; only the
+      // colored center-axis polylines (the cores) remain. Toggleable
+      // via the 't' key.
+      showOnlyCores:     false,
       hoverTime:         null,    // unix seconds; chart→viewer cursor sync
       parseErrors:       [],
       collapsedSide:     false,
       collapsedChart:    false,
       isFullscreen:      false,
-      // Track id of the "show only this track" target, or null.
-      // Overrides every track's own `hidden` flag: when set, the
-      // targeted track is shown (even if hidden) and all others are
-      // hidden. Cleared by clicking the same target button again or
-      // by activating the target on a different track.
-      onlyTrackId:       null,
       // null | {state: 'uploading'} | {state: 'ok', url} | {state: 'error', msg}
       shareDialog:       null,
       loadingShare:      false,
@@ -77,6 +78,7 @@ export default {
       flightSort:        'start',
       selectedFlightId:  null,
       primaryColoring:   'climb',
+      coloringScope:     'selected',
       colorings:         COLORINGS,
       activeBottomTab:   'altitude',
       // Selected item index per layer kind; rows in the corresponding
@@ -103,6 +105,10 @@ export default {
   mounted() {
     document.addEventListener('fullscreenchange', this.onFullscreenChange)
     document.addEventListener('keydown', this.onKeydown)
+    // Ask the browser to mark this origin's storage as persistent so
+    // the IGC store survives browser cleanup. Fire-and-forget; some
+    // browsers grant silently, others may prompt or refuse.
+    if (navigator.storage?.persist) navigator.storage.persist().catch(() => {})
     this.loadFromHash()
   },
 
@@ -141,17 +147,18 @@ export default {
       return fs
     },
 
-    // Flights with `hidden` overridden by the only-this-track state:
-    // when onlyTrackId is set, that track shows (regardless of its
-    // own hidden flag) and every other track is hidden. Used by the
-    // 3D viewer; UI panels keep the raw sortedFlights so their per-
-    // track hide controls reflect the actual user-chosen state.
+    // Flights as the 3D viewer sees them. When showOnlySelected is on
+    // AND a flight is selected, every other flight is forced hidden so
+    // the selected one is visually soloed. Per-track hide controls in
+    // the UI panels keep reading sortedFlights so they reflect the
+    // user-chosen `hidden` state, not this overridden version.
     effectiveFlights() {
-      const only = this.onlyTrackId
-      if (only == null) return this.sortedFlights
+      if (!this.showOnlySelected || this.selectedFlightId == null)
+        return this.sortedFlights
+      const sel = this.selectedFlightId
       return this.sortedFlights.map(f => markRaw({
         ...f,
-        hidden: f.id != only,
+        hidden: f.id != sel,
       }))
     },
 
@@ -241,12 +248,16 @@ export default {
       try {
         const baseId = this.nextId()
         const baseIx = this.flights.length
-        const results = await Promise.all(incoming.map(async (file, k) => {
+        // Read texts up front so we can persist (name, text) pairs for
+        // any flights that successfully parse below.
+        const items = await Promise.all(incoming.map(async f => ({
+          name: f.name, text: await f.text(),
+        })))
+        const results = await Promise.all(items.map(async (item, k) => {
           try {
-            const text = await file.text()
-            return await this.makeFlight(file.name, text, baseId + k, baseIx + k)
+            return await this.makeFlight(item.name, item.text, baseId + k, baseIx + k)
           } catch (e) {
-            this.parseErrors.push({name: file.name, msg: e.message})
+            this.parseErrors.push({name: item.name, msg: e.message})
             return null
           }
         }))
@@ -260,6 +271,8 @@ export default {
           // Auto-select only when this leaves exactly one flight loaded.
           if (this.flights.length == 1) this.selectedFlightId = this.flights[0].id
           this.clearShareHash()
+          // Persist parsed-OK items for auto-restore on next page load.
+          igcStore.add(items.filter((_, i) => results[i])).catch(() => {})
         }
       } finally {
         this.loadingFiles = false
@@ -288,6 +301,7 @@ export default {
     removeFlight(id) {
       const wasSelected = this.selectedFlightId == id
       const idx = this.flights.findIndex(f => f.id == id)
+      const removed = this.flights[idx]
       const remaining = this.flights.filter(f => f.id != id)
       this.flights = remaining
       if (wasSelected) {
@@ -296,16 +310,46 @@ export default {
         const next = remaining[idx] || remaining[remaining.length - 1] || null
         this.selectedFlightId = next ? next.id : null
       }
-      if (this.onlyTrackId == id) this.onlyTrackId = null
       this.clearShareHash()
+      if (removed) igcStore.remove(removed.track.filename).catch(() => {})
     },
 
     clearFlights() {
       this.flights          = []
       this.selectedFlightId = null
-      this.onlyTrackId      = null
       this.parseErrors      = []
       this.clearShareHash()
+      igcStore.clear().catch(() => {})
+    },
+
+    // Re-parse and load every IGC currently in IndexedDB. Called from
+    // mounted/loadFromHash when there's no share-bundle hash in the URL.
+    async loadIgcsFromStore() {
+      let stored
+      try {stored = await igcStore.all()}
+      catch (e) {return}
+      if (!stored.length) return
+      this.loadingFiles = true
+      try {
+        const baseId = this.nextId()
+        const baseIx = this.flights.length
+        const results = await Promise.all(stored.map(async (item, k) => {
+          try {
+            return await this.makeFlight(item.name, item.text, baseId + k, baseIx + k)
+          } catch (e) {
+            this.parseErrors.push({name: item.name, msg: e.message})
+            return null
+          }
+        }))
+        const added = results.filter(Boolean)
+        if (added.length) {
+          this.flights = [...this.flights, ...added]
+          this.applyThermalModel()
+          if (this.flights.length == 1) this.selectedFlightId = this.flights[0].id
+        }
+      } finally {
+        this.loadingFiles = false
+      }
     },
 
     // Drop a #v1=... fragment from the URL bar without reloading. Called
@@ -321,12 +365,6 @@ export default {
     toggleHidden(id) {
       this.flights = this.flights.map(
         f => f.id == id ? markRaw({...f, hidden: !f.hidden}) : f)
-    },
-
-    toggleOnly(id) {
-      // Steal the only-this state to a different track, or clear it
-      // when clicking the currently active one.
-      this.onlyTrackId = this.onlyTrackId == id ? null : id
     },
 
     nextId() {
@@ -453,17 +491,36 @@ export default {
       if (tgt == 'INPUT' || tgt == 'TEXTAREA' || tgt == 'SELECT') return
       if (e.target && e.target.isContentEditable) return
 
-      // Number keys 1 and 2 cycle the active thermal model down/up
-      // through the list of models built at parse time (ekf, lsq,
-      // grad followed by id <wind> entries — see parser.js).
-      if (e.key == '1' || e.key == '2') {
+      // Number keys 1..9 directly select the Nth available thermal
+      // model (1-indexed). Out-of-range keys are ignored.
+      if ('1' <= e.key && e.key <= '9') {
         const list = this.availableThermalModels
-        if (list.length) {
-          const cur  = list.indexOf(this.thermalModel)
-          const step = e.key == '2' ? 1 : -1
-          const next = cur < 0 ? 0 : (cur + step + list.length) % list.length
-          this.thermalModel = list[next]
+        const idx  = parseInt(e.key, 10) - 1
+        if (idx < list.length) {
+          this.thermalModel = list[idx]
+          e.preventDefault()
         }
+        return
+      }
+
+      // T: toggle cylinder-body visibility (cores stay shown).
+      if (e.key == 't' || e.key == 'T') {
+        this.showOnlyCores = !this.showOnlyCores
+        e.preventDefault()
+        return
+      }
+
+      // O: toggle "Show only selected" — solo the selected flight and
+      // hide non-active metric items within it.
+      if (e.key == 'o' || e.key == 'O') {
+        this.showOnlySelected = !this.showOnlySelected
+        e.preventDefault()
+        return
+      }
+
+      // S: toggle the shadow wall under the selected flight.
+      if (e.key == 's' || e.key == 'S') {
+        this.showShadow = !this.showShadow
         e.preventDefault()
         return
       }
@@ -582,7 +639,11 @@ export default {
 
     async loadFromHash() {
       const hash = window.location.hash || ''
-      if (!hash.startsWith(SHARE_HASH_PREFIX)) return
+      if (!hash.startsWith(SHARE_HASH_PREFIX)) {
+        // No share bundle in URL — auto-restore IGCs from IndexedDB.
+        await this.loadIgcsFromStore()
+        return
+      }
       const id = hash.slice(SHARE_HASH_PREFIX.length)
       this.parseErrors  = []
       this.loadingShare = true
@@ -637,14 +698,12 @@ export default {
     track-controls.controls(
       :flights='sortedFlights',
       :selected-id='selectedFlightId',
-      :only-track-id='onlyTrackId',
       :collapsed='collapsedSide',
       :parse-errors='parseErrors',
       :thermal-model='thermalModel',
       @files='addFiles',
       @select='selectFlight',
       @toggle-hidden='toggleHidden',
-      @toggle-only='toggleOnly',
       @update:collapsed='collapsedSide = $event',
       @share='createShareLink',
       @clear='clearFlights',
@@ -656,8 +715,10 @@ export default {
         :flights='effectiveFlights',
         :selected-id='selectedFlightId',
         :primary-coloring='primaryColoring',
+        :coloring-scope='coloringScope',
         :show-shadow='showShadow',
         :show-only-selected='showOnlySelected',
+        :show-only-cores='showOnlyCores',
         :show-waypoints='showWaypoints',
         :show-thermals='showThermals',
         :show-glides='showGlides',
@@ -737,42 +798,69 @@ export default {
 
       section
         h3 {{ $t('Sort tracks by') }}
-        select(v-model='flightSort')
+        select(
+          v-model='flightSort',
+          :title='"Order in which loaded tracks appear in the side list"')
           option(value='start')    {{ $t('Start time') }}
           option(value='points')   {{ $t('Points') }}
           option(value='airtime')  {{ $t('Airtime') }}
           option(value='filename') {{ $t('Filename') }}
 
       section
-        h3 {{ $t('Selected track coloring') }}
-        select(v-model='primaryColoring')
-          option(
-            v-for='c in colorings',
-            :key='c.key',
-            :value='c.key',
-            :title='$t(c.help)')
-            | {{ $t(c.label) }}
+        h3 {{ $t('Track coloring') }}
+        .coloring-row
+          select(
+            v-model='coloringScope',
+            :title='"Apply the coloring to only the selected track, or to every visible track"')
+            option(value='selected') {{ $t('Selected') }}
+            option(value='all')      {{ $t('All') }}
+          select(
+            v-model='primaryColoring',
+            :title='"Variable used to color the track polyline in the 3D view"')
+            option(
+              v-for='c in colorings',
+              :key='c.key',
+              :value='c.key',
+              :title='$t(c.help)')
+              | {{ $t(c.label) }}
 
       section
         h3 {{ $t('Map') }}
-        select(v-model='mapType')
+        select(
+          v-model='mapType',
+          :title='"Imagery provider for the 3D map background"')
           option(v-for='id in MAP_PROVIDERS_LIST', :key='id', :value='id')
             | {{ MAP_PROVIDERS[id].label }}
 
       section
         .options
-          label.option
+          label.option(:title='"Render a translucent vertical wall under the selected flight from each fix down to the terrain (toggle with S)"')
             input(type='checkbox', v-model='showShadow')
-            | {{ $t('Shadow') }}
-          label.option
+            span.lbl {{ $t('Shadow') }}
+            kbd.key S
+          label.option(:title='"Solo the selected flight: hide every other track, and within this track hide every metric item except the active one (toggle with O)"')
             input(type='checkbox', v-model='showOnlySelected')
-            | {{ $t('Show only selected') }}
+            span.lbl {{ $t('Show only selected') }}
+            kbd.key O
+          label.option(:title='"Hide thermal cylinder bodies; show only the colored core lines (toggle with T)"')
+            input(type='checkbox', v-model='showOnlyCores')
+            span.lbl {{ $t('Show only cores') }}
+            kbd.key T
 
       section
         h3 {{ $t('Thermal model') }}
-        select(v-model='thermalModel')
-          option(v-for='name in availableThermalModels', :value='name', :key='name')
-            | {{ name }}
+        .model-row
+          select(
+            v-model='thermalModel',
+            :title='"Algorithm used to estimate each thermal\'s core position, radius, and strength"')
+            option(v-for='name in availableThermalModels', :value='name', :key='name')
+              | {{ name }}
+          .keys
+            kbd.key(
+              v-for='(name, i) in availableThermalModels',
+              :key='name',
+              :title='"Press " + (i + 1) + " for " + name')
+              | {{ i + 1 }}
 
       .modal-actions
         button(@click='settingsOpen = false') {{ $t('Close') }}
@@ -935,6 +1023,17 @@ export default {
         font-weight 600
         margin-bottom 4px
 
+      .key
+        font-family monospace
+        font-size 11px
+        color #aaa
+        background #2a2a2a
+        border 1px solid #444
+        border-radius 3px
+        padding 1px 5px
+        min-width 14px
+        text-align center
+
       section
         h3
           margin 0 0 8px 0
@@ -957,6 +1056,24 @@ export default {
 
           input
             cursor pointer
+
+          .lbl
+            flex 1
+
+      .model-row
+        display flex
+        align-items center
+        gap 6px
+
+        .keys
+          display flex
+          gap 3px
+          margin-left auto
+
+      .coloring-row
+        display flex
+        align-items center
+        gap 6px
 
     .about-modal
       max-width 520px

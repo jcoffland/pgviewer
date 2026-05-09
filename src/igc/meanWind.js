@@ -10,7 +10,7 @@
 
 const FULL_CIRCLE       = 2 * Math.PI
 const MIN_CIRCLE_FIXES  = 9
-const QUALITY_MAX_RATIO = 1.0
+const QUALITY_MAX_RATIO = 2.0           // paraglider bank modulation gives 2-3x sailplane variance
 const MAX_WIND_FIT      = 30
 const MAX_DT_AVG        = 2.0
 const MAX_DT_STEP       = 3.0
@@ -97,11 +97,11 @@ const meanForCircle = (i0, n, t, ele, gx, gy, qMetric) => {
 
 
 const estimateQuality = circleQ => {
-  if (circleQ < 0.2) return 5
-  if (circleQ < 0.3) return 4
-  if (circleQ < 0.4) return 3
-  if (circleQ < 0.5) return 2
-  if (circleQ < 0.7) return 1
+  if (circleQ < 0.4) return 5
+  if (circleQ < 0.6) return 4
+  if (circleQ < 0.8) return 3
+  if (circleQ < 1.0) return 2
+  if (circleQ < 1.4) return 1
   return 0
 }
 

@@ -27,8 +27,8 @@ export const DIVE    = 3
 // Mahalanobis distance squared from the prediction exceeds GATE on any
 // axis is treated as an outlier and discarded. 16 = 4 sigma, lenient
 // enough to keep maneuvers, tight enough to drop most GPS spikes.
-const PROCESS_VAR_HORIZ = 4
-const PROCESS_VAR_VERT  = 4
+const PROCESS_VAR_HORIZ = 8
+const PROCESS_VAR_VERT  = 8
 const MEAS_VAR_HORIZ    = 25
 const MEAS_VAR_VERT     = 100
 const INIT_VEL_VAR      = 100   // m^2/s^2; initial velocity uncertainty
@@ -159,10 +159,15 @@ export class Track {
   lonDeg(i) {return this.lon[i] * 180 / Math.PI}
 
 
-  // Reject points that disagree with a constant-velocity Kalman prediction
-  // by more than GATE sigma on any of east/north/up. The filter's variance
-  // grows over rejected stretches so legitimate data after a gap is
-  // accepted again.
+  // Reject GPS outliers AND smooth the remaining positions via a
+  // forward-backward (Rauch-Tung-Striebel) Kalman smoother. The forward
+  // pass gates each fix against a constant-velocity prediction (≥ 4σ
+  // disagreement → drop), then the backward pass refines each fix's
+  // estimate using future measurements. Output coords carry smoothed
+  // (lat, lon, ele) — high-frequency GPS noise removed below the
+  // glider's physical capability — preserving the original timestamps.
+  // Variance grows over rejected stretches so legitimate data after a
+  // gap is accepted again.
   static _filter(coords) {
     if (!coords.length) return []
 
@@ -177,35 +182,104 @@ export class Track {
     const kN = new Kalman1D(PROCESS_VAR_HORIZ, MEAS_VAR_HORIZ)
     const kZ = new Kalman1D(PROCESS_VAR_VERT,  MEAS_VAR_VERT)
 
-    const out = []
+    const snap = k => [k.x, k.v, k.P[0], k.P[1], k.P[2], k.P[3]]
+
+    // Forward pass. For each accepted fix, store the prior (state after
+    // predict, before measurement update — needed by the backward pass)
+    // and the posterior (state after update). Index aligned with the
+    // accepted-fix output, so prior[0] / post[0] correspond to the first
+    // accepted fix etc. dt[k] = time gap from accepted fix k-1 to k
+    // (zero for k=0; the predict step at k uses dt[k]).
+    const accepted = []
+    const dt = []
+    const postE = [], postN = [], postZ = []
+    const priorE = [], priorN = [], priorZ = []
     let prevDt = null
     for (const c of coords) {
-      if (!out.length) {
-        kE.init(toEast(c))
-        kN.init(toNorth(c))
-        kZ.init(c.ele)
-        out.push(c)
+      if (!accepted.length) {
+        kE.init(toEast(c)); kN.init(toNorth(c)); kZ.init(c.ele)
+        accepted.push(c)
+        dt.push(0)
+        postE.push(snap(kE)); postN.push(snap(kN)); postZ.push(snap(kZ))
+        priorE.push(snap(kE)); priorN.push(snap(kN)); priorZ.push(snap(kZ))
         prevDt = c.dt
         continue
       }
-      const dt = (c.dt - prevDt) / 1000
-      if (dt <= 0) continue
+      const stepDt = (c.dt - prevDt) / 1000
+      if (stepDt <= 0) continue
 
-      const sE = kE.snapshot()
-      const sN = kN.snapshot()
-      const sZ = kZ.snapshot()
-      kE.predict(dt); kN.predict(dt); kZ.predict(dt)
+      const sE = kE.snapshot(), sN = kN.snapshot(), sZ = kZ.snapshot()
+      kE.predict(stepDt); kN.predict(stepDt); kZ.predict(stepDt)
 
-      const ze = toEast(c)
-      const zn = toNorth(c)
-      const zz = c.ele
+      const ze = toEast(c), zn = toNorth(c), zz = c.ele
       if (GATE < kE.gate(ze) || GATE < kN.gate(zn) || GATE < kZ.gate(zz)) {
         kE.restore(sE); kN.restore(sN); kZ.restore(sZ)
         continue
       }
+      const prE = snap(kE), prN = snap(kN), prZ = snap(kZ)
       kE.update(ze); kN.update(zn); kZ.update(zz)
-      out.push(c)
+
+      accepted.push(c)
+      dt.push(stepDt)
+      postE.push(snap(kE)); postN.push(snap(kN)); postZ.push(snap(kZ))
+      priorE.push(prE); priorN.push(prN); priorZ.push(prZ)
       prevDt = c.dt
+    }
+
+    if (accepted.length < 2) return accepted
+
+    // RTS backward pass per axis. Each smoothed estimate is the posterior
+    // refined by future measurements. Closed-form 2x2 matrix algebra:
+    //   G_k       = P_post[k] · F^T · inv(P_prior[k+1])
+    //   x_smth[k] = x_post[k] + G_k · (x_smth[k+1] - x_prior[k+1])
+    // where F = [[1, dt], [0, 1]] is the constant-velocity transition.
+    // Covariance is updated implicitly through P_prior in the next step;
+    // we don't output covariance so we only carry the position component.
+    const N = accepted.length
+    const smoothPos = (post, prior) => {
+      const x = new Float64Array(N)
+      const v = new Float64Array(N)
+      for (let k = 0; k < N; k++) {x[k] = post[k][0]; v[k] = post[k][1]}
+      for (let k = N - 2; k >= 0; k--) {
+        const dtNext = dt[k + 1]
+        // A = P_post[k] · F^T  with F^T = [[1,0],[dt,1]]
+        const p00 = post[k][2], p01 = post[k][3]
+        const p10 = post[k][4], p11 = post[k][5]
+        const a00 = p00 + p01 * dtNext, a01 = p01
+        const a10 = p10 + p11 * dtNext, a11 = p11
+        // B = inv(P_prior[k+1])
+        const q00 = prior[k + 1][2], q01 = prior[k + 1][3]
+        const q10 = prior[k + 1][4], q11 = prior[k + 1][5]
+        const det = q00 * q11 - q01 * q10
+        if (Math.abs(det) < 1e-15) continue
+        const idet = 1 / det
+        const b00 =  q11 * idet, b01 = -q01 * idet
+        const b10 = -q10 * idet, b11 =  q00 * idet
+        // G = A · B
+        const g00 = a00 * b00 + a01 * b10
+        const g01 = a00 * b01 + a01 * b11
+        const g10 = a10 * b00 + a11 * b10
+        const g11 = a10 * b01 + a11 * b11
+        // innovation = x_smth[k+1] - x_prior[k+1]   (state-space, 2-vector)
+        const dx = x[k + 1] - prior[k + 1][0]
+        const dv = v[k + 1] - prior[k + 1][1]
+        x[k] = post[k][0] + g00 * dx + g01 * dv
+        v[k] = post[k][1] + g10 * dx + g11 * dv
+      }
+      return x
+    }
+
+    const smE = smoothPos(postE, priorE)
+    const smN = smoothPos(postN, priorN)
+    const smZ = smoothPos(postZ, priorZ)
+
+    // Convert smoothed local east/north meters back to lat/lon. ele is
+    // smoothed directly. Original timestamp preserved.
+    const out = new Array(N)
+    for (let k = 0; k < N; k++) {
+      const lat = lat0 + smN[k] / R_EARTH
+      const lon = lon0 + smE[k] / (R_EARTH * cosLat0)
+      out[k] = new Coord(lat, lon, smZ[k], accepted[k].dt)
     }
     return out
   }

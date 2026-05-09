@@ -1,5 +1,5 @@
 import {describe, it, expect} from 'vitest'
-import {estimateCore, Q_W, Q_RXY, R_VARIO} from '../src/igc/coreModel.js'
+import {estimateCore, Q_W, Q_RXY, R_VARIO, R_SCALE} from '../src/igc/coreModel.js'
 
 
 // Synthetic track: pilot circling a fixed thermal. The thermal advects
@@ -177,7 +177,7 @@ describe('coreModel', () => {
     let sumErr = 0, count = 0
     for (let i = 100; i < n; i++) {
       const W = tr.coreStrength[i]
-      const R = tr.coreRadius[i]
+      const R = tr.coreRadius[i] / R_SCALE        // undo post-hoc scaling
       const x = tr.coreX[i], y = tr.coreY[i]
       const pred = W * Math.exp(-(x*x + y*y) / (R*R))
       sumErr += Math.abs(pred - (tr.climb[i] + sink)); count++

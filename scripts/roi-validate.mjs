@@ -35,7 +35,7 @@ import {trackFromParsed}  from '../src/igc/parser.js'
 const ROI_RADIUS      = 500
 const ALT_PAD         = 25         // m; soft padding on alt extent
 const TEMPORAL_WINDOW = 180        // s
-const RISING_THRESH   = 0.5        // m/s
+const RISING_THRESH   = 0.25       // m/s
 const R_EARTH         = 6371000
 
 

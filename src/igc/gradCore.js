@@ -26,8 +26,10 @@
 // Output writes the same track fields as estimateCore / estimateCoreLSQ
 // (coreX, coreY, coreStrength, coreRadius, coreVar, coreResid).
 
-const WINDOW_HALF      = 5                 // 2*N+1 fixes in local fit (~11s @ 1Hz)
-const SLIDE_HALF       = 90                // ±fixes for sliding-window output (≈ ±90s)
+const WINDOW_HALF      = 10                // 2*N+1 fixes in local fit (~21s @ 1Hz)
+const SLIDE_HALF       = 180               // ±fixes for position triangulation window
+const W_HALF           = 45                // ±fixes for strength (W) estimation — narrow so W can vary along the climb
+const TUKEY_ALPHA      = 0.5               // outer 25% of window tapers; inner 50% flat
 const MIN_WINDOW_FIXES = 5                 // need this many to fit a plane
 const MIN_GRAD_MAG     = 0.005             // m/s per m; below = noise, drop ray
 const MIN_RAYS         = 4                 // triangulation needs this many
@@ -35,7 +37,8 @@ const R_RHO_MIN        = 15                // skip near-core fixes (R formula de
 const W_MIN            = 0.3               // skip negative/weak netto in R/W extraction
 const R_FALLBACK       = 80                // when extraction fails
 const R_MIN_OUT        = 20
-const R_MAX_OUT        = 300
+const R_MAX_OUT        = 500
+const R_SCALE          = 1.0              // post-hoc scaling on stored coreRadius
 const R_MIN_FIXES      = 3                 // need this many estimates to take median
 
 const R_EARTH          = 6371000
@@ -46,6 +49,7 @@ const POLAR_B          = 3.1
 const FALLBACK_V       = 10
 const MIN_V            = 6
 const R_VARIO          = 0.7
+const SINK_CONST       = 1.5               // m/s; constant sink approximation for paraglider thermalling
 
 
 export const estimateCoreGrad = track => {
@@ -89,6 +93,14 @@ const runSegment = (track, a, b, cosLat0,
   computeAirSteps(track, a2, b2, cosLat0, stepX, stepY)
   const netto = computeNettoRate(track, a2, b2, stepX, stepY)
 
+  // Per-thermal lift floor for the position-fit weighting. Shifts the
+  // weight curve so each thermal's weakest-lift fixes contribute zero,
+  // giving consistent within-thermal emphasis on the strongest-lift
+  // fixes regardless of absolute thermal strength. p20 of positive
+  // netto: robust against single noisy minimum, still aggressive
+  // enough to make the bottom 20% of fixes contribute ~nothing.
+  const liftFloor = computeLiftFloor(netto)
+
   // Pilot air-frame positions: p_0 = (0, 0), p_{k+1} = p_k + step_k.
   const px = new Float64Array(m)
   const py = new Float64Array(m)
@@ -120,30 +132,56 @@ const runSegment = (track, a, b, cosLat0,
   for (let k = 0; k < m; k++) {
     const lo = Math.max(0,     k - SLIDE_HALF)
     const hi = Math.min(m - 1, k + SLIDE_HALF)
-    fitWindow(a2, k, lo, hi, px, py, netto, gx, gy, ok,
+    fitWindow(a2, k, lo, hi, px, py, netto, liftFloor, gx, gy, ok,
               coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
   }
 }
 
 
+// Compute p20 of positive netto values (per-thermal lift floor for
+// position-fit weighting). Returns 0 when too few positive samples.
+const computeLiftFloor = netto => {
+  const pos = []
+  for (let i = 0; i < netto.length; i++)
+    if (netto[i] > 0) pos.push(netto[i])
+  if (pos.length < 5) return 0
+  pos.sort((a, b) => a - b)
+  return pos[Math.floor(pos.length * 0.20)]
+}
+
+
 // Fit (xc, yc, R, W) over fixes [lo..hi] and write the result into
 // the per-fix output arrays at index a2 + k.
-const fitWindow = (a2, k, lo, hi, px, py, netto, gx, gy, ok,
+const fitWindow = (a2, k, lo, hi, px, py, netto, liftFloor, gx, gy, ok,
                    coreX, coreY, coreStrength, coreRadius, coreVar, coreResid) => {
   const i = a2 + k
 
-  // Triangulate over rays in the window.
+  // Triangulate over rays in the window. Each ray is weighted by both
+  // its lift (above the per-thermal floor, squared) and a Tukey taper
+  // centered at fix k: flat full weight in the inner 50% of the window,
+  // cosine-tapered to zero across the outer 25% on each side. Keeps
+  // the strong averaging of a rectangular window in the middle while
+  // killing the edge-jump artifacts where a single high-lift fix
+  // entering or leaving the window caused discrete shifts.
+  const flatThr   = 1 - TUKEY_ALPHA
+  const taperRate = Math.PI / TUKEY_ALPHA
   let A00 = 0, A01 = 0, A11 = 0
   let b0  = 0, b1  = 0
   let nRays = 0
   for (let j = lo; j <= hi; j++) {
     if (!ok[j]) continue
+    const lj = netto[j] - liftFloor
+    if (!(lj > 0)) continue
+    const x = Math.abs(j - k) / SLIDE_HALF
+    const taper = x <= flatThr ? 1
+                : 0.5 * (1 + Math.cos((x - flatThr) * taperRate))
+    const wt = lj * lj * taper
     const mag = Math.hypot(gx[j], gy[j])
     const dx  = gx[j] / mag
     const dy  = gy[j] / mag
-    const a00 = 1 - dx * dx
-    const a01 =    -dx * dy
-    const a11 = 1 - dy * dy
+    const a00 = wt * (1 - dx * dx)
+    const a01 = wt *    -dx * dy
+    const a11 = wt * (1 - dy * dy)
     A00 += a00; A01 += a01; A11 += a11
     b0  += a00 * px[j] + a01 * py[j]
     b1  += a01 * px[j] + a11 * py[j]
@@ -178,11 +216,18 @@ const fitWindow = (a2, k, lo, hi, px, py, netto, gx, gy, ok,
     if (R_MAX_OUT < R) R = R_MAX_OUT
   }
 
-  // W from Wharington equation, in-R fixes only (see comment in the
-  // segment-scope version; same logic, just window-restricted).
+  // W (thermal strength) over a NARROW sub-window centered at fix k,
+  // independent of the wide triangulation window above. Position is a
+  // slowly-changing physical quantity (the core's air-frame location),
+  // so wide averaging is appropriate; W changes meaningfully along the
+  // climb and needs local sampling to capture variation. Use the same
+  // (xc, yc, R) — those describe where/how big the core is here — and
+  // sample netto over only ±W_HALF fixes.
+  const wLo = Math.max(lo, k - W_HALF)
+  const wHi = Math.min(hi, k + W_HALF)
   const wEstimates = []
   const r2 = R * R
-  for (let j = lo; j <= hi; j++) {
+  for (let j = wLo; j <= wHi; j++) {
     const w = netto[j]
     if (w < W_MIN) continue
     const dx = px[j] - xc
@@ -197,7 +242,7 @@ const fitWindow = (a2, k, lo, hi, px, py, netto, gx, gy, ok,
     wEstimates.sort((a, b) => a - b)
     W = wEstimates[wEstimates.length >> 1]
   } else {
-    for (let j = lo; j <= hi; j++)
+    for (let j = wLo; j <= wHi; j++)
       if (Number.isFinite(netto[j]) && W < netto[j]) W = netto[j]
     if (W <= 0) W = 0.5
   }
@@ -225,7 +270,7 @@ const fitWindow = (a2, k, lo, hi, px, py, netto, gx, gy, ok,
   const dy = yc - py[k]
   const e  = Math.exp(-(dx*dx + dy*dy) / r2)
   coreStrength[i] = W
-  coreRadius[i]   = R
+  coreRadius[i]   = Math.min(R * R_SCALE, R_MAX_OUT)
   coreX[i]        = dx
   coreY[i]        = dy
   coreVar[i]      = xyVar
@@ -341,50 +386,19 @@ const computeAirSteps = (track, a, b, cosLat0, stepX, stepY) => {
 }
 
 
+// Constant-sink netto: track.climb is already smoothed by Track._analyse,
+// and we approximate the polar sink by a single value. Drops the
+// per-fix bank-angle correction (paraglider yaw rate is mostly noise),
+// drops the kinetic-energy term (airspeed-derivative noise), and uses
+// the smoothed climb signal directly. stepX/stepY are unused but kept
+// in the signature to match the caller.
 const computeNettoRate = (track, a, b, stepX, stepY) => {
-  const ele = track.ele, t = track.t, aspd = track.airSpeed
+  const climb = track.climb
   const m = b - a + 1
   const out = new Float64Array(m)
   for (let k = 0; k < m; k++) {
-    const i = a + k
-    const iPrev = 0 < k ? i - 1 : i
-    const iNext = k < m - 1 ? i + 1 : i
-    const dt = t[iNext] - t[iPrev]
-    if (dt < 1e-6) {out[k] = 0; continue}
-    const dh = (ele[iNext] - ele[iPrev]) / dt
-
-    let v = aspd ? aspd[i] : NaN
-    if (!Number.isFinite(v) || v < MIN_V) v = FALLBACK_V
-
-    let vPrev = aspd ? aspd[iPrev] : NaN
-    let vNext = aspd ? aspd[iNext] : NaN
-    if (!Number.isFinite(vPrev)) vPrev = v
-    if (!Number.isFinite(vNext)) vNext = v
-    const dvdt = (vNext - vPrev) / dt
-    const ke   = v * dvdt / G
-
-    let phi = 0
-    if (0 < k && k < m - 1) {
-      const ax = stepX[k - 1], ay = stepY[k - 1]
-      const bx = stepX[k    ], by = stepY[k    ]
-      const aLen = Math.hypot(ax, ay)
-      const bLen = Math.hypot(bx, by)
-      if (1e-3 < aLen && 1e-3 < bLen) {
-        const cross = ax * by - ay * bx
-        const dot   = ax * bx + ay * by
-        const dtheta = Math.atan2(cross, dot)
-        const yawRate = dtheta / dt
-        const tanPhi  = yawRate * v / G
-        phi = Math.atan(tanPhi)
-      }
-    }
-
-    let cosPhi = Math.cos(phi)
-    if (cosPhi < 0.5) cosPhi = 0.5
-    const cos2 = cosPhi * cosPhi
-    const sink = POLAR_A * v * v * v + POLAR_B / (v * cos2)
-
-    out[k] = dh + ke + sink
+    const c = climb[a + k]
+    out[k] = Number.isFinite(c) ? c + SINK_CONST : 0
   }
   return out
 }

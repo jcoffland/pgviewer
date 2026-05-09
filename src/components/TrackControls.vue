@@ -1,17 +1,16 @@
 <script>
 import FileDropzone from './FileDropzone.vue'
-import {ChevronLeft, ChevronRight, Share2, Eye, EyeOff, Target, X, Trash2}
+import {ChevronLeft, ChevronRight, Share2, Eye, EyeOff, X, Trash2}
   from 'lucide-vue-next'
 import {TYPE_ICONS} from '../igc/typeIcons.js'
 
 
 export default {
-  components: {FileDropzone, ChevronLeft, ChevronRight, Share2, Eye, EyeOff, Target, X, Trash2},
+  components: {FileDropzone, ChevronLeft, ChevronRight, Share2, Eye, EyeOff, X, Trash2},
 
   props: {
     flights:           {type: Array, required: true},
     selectedId:        {default: null},
-    onlyTrackId:       {default: null},
     collapsed:         Boolean,
     parseErrors:       {type: Array, default: () => []},
     thermalModel:      {type: String, default: ''},
@@ -22,7 +21,6 @@ export default {
     'select',
     'remove',
     'toggle-hidden',
-    'toggle-only',
     'files',
     'share',
     'clear',
@@ -199,11 +197,6 @@ export default {
             @click='onRowClick(f.id)')
             .swatch(:style='{background: f.color}')
             .name(:title='legendTitle(f)') {{ legendFor(f) }}
-            button.icon.row-btn(
-              :class='{active: onlyTrackId == f.id}',
-              :title='onlyTrackId == f.id ? $t("Show all tracks") : $t("Show only this track")',
-              @click.stop='$emit("toggle-only", f.id)')
-              target(:size='14')
             button.icon.row-btn(
               :title='f.hidden ? $t("Show track") : $t("Hide track")',
               @click.stop='$emit("toggle-hidden", f.id)')

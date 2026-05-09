@@ -7,11 +7,12 @@
 // rebuilds the track sub-layer when the coloring choice changes.
 
 import {
-  BoundingSphere, Cartesian2, Cartesian3, Color,
+  Appearance, ArcType, BoundingSphere, Cartesian2, Cartesian3, Color,
   ColorGeometryInstanceAttribute, ComponentDatatype, Entity, Geometry,
   GeometryAttribute, GeometryInstance, HeightReference, HorizontalOrigin,
-  LabelStyle, Material, PerInstanceColorAppearance, PolylineCollection,
-  Primitive, PrimitiveType, Transforms, VerticalOrigin,
+  LabelStyle, Material, PerInstanceColorAppearance, PolylineColorAppearance,
+  PolylineCollection, PolylineGeometry, Primitive, PrimitiveType, Transforms,
+  VerticalOrigin,
 } from 'cesium'
 import {
   Bounds, Scale, ZeroCenteredScale,
@@ -299,55 +300,10 @@ const buildThermalLines = (flight, scales) => {
       ents.push(dot)
     }
 
-    const knots = buildSegmentKnots(t, a, b, cosLat0, R_E)
-    if (1 < knots.size) {
-      const ks    = [...knots.keys()].sort((p, q) => p - q)
-      const toDeg = 180 / Math.PI
-      // One short polyline per band so each segment can be colored
-      // by the band's mean W (offset by THERMAL_COLOR_OFFSET, see
-      // its comment). Falls back to a solid black polyline through
-      // all knots when the climb scale isn't available.
-      if (climbScale) {
-        for (let i = 0; i < ks.length - 1; i++) {
-          const ka = ks[i], kb = ks[i + 1]
-          if (kb != ka + 1) continue              // gap, no segment
-          const a0 = knots.get(ka), a1 = knots.get(kb)
-          const W  = 0.5 * (a0.W + a1.W)
-          const rgba = climbScale.color(W - THERMAL_COLOR_OFFSET)
-          const seg = new Entity({
-            polyline: {
-              positions: Cartesian3.fromDegreesArrayHeights([
-                a0.lon * toDeg, a0.lat * toDeg, ka * BAND_HEIGHT + off,
-                a1.lon * toDeg, a1.lat * toDeg, kb * BAND_HEIGHT + off,
-              ]),
-              width:    CENTER_LINE_WIDTH,
-              material: new Color(rgba[0], rgba[1], rgba[2], 1),
-            },
-          })
-          seg._kind = 'thermal'
-          seg._idx  = s
-          seg._role = 'center'
-          ents.push(seg)
-        }
-      } else {
-        const flat = []
-        for (const k of ks) {
-          const kn = knots.get(k)
-          flat.push(kn.lon * toDeg, kn.lat * toDeg, k * BAND_HEIGHT + off)
-        }
-        const center = new Entity({
-          polyline: {
-            positions: Cartesian3.fromDegreesArrayHeights(flat),
-            width:    CENTER_LINE_WIDTH,
-            material: THERMAL_LINE_BLACK,
-          },
-        })
-        center._kind = 'thermal'
-        center._idx  = s
-        center._role = 'center'
-        ents.push(center)
-      }
-    }
+    // Centerline is rendered as a Primitive in buildThermalCenters,
+    // separately from these dots/labels. A single PolylineGeometry per
+    // segment with per-vertex colors gives proper miter joins between
+    // bands and smooth color interpolation along the line.
 
     const label = new Entity({
       position: Cartesian3.fromDegrees(mid.lonDeg, mid.latDeg, mid.ele + off),
@@ -490,16 +446,158 @@ const buildTask = flight => {
 //
 // Drawn alongside the existing red thermal-segment lines under the
 // same showThermals toggle; see TOGGLE_MAP in GlobeViewer.
-const BAND_HEIGHT       = 50            // meters per band
+const BAND_HEIGHT       = 25            // meters per band
 const CYLINDER_ALPHA    = 0.35
 const N_SIDES           = 24
-const MIN_KNOT_FIXES    = 2
+const MIN_KNOT_FIXES    = 0
+const SMOOTH_HEIGHT_M   = 30            // ±meters of altitude box-averaged into each knot for visual smoothing
 
 
-// Build oblique-cylinder side-wall geometry between two centers in ECEF.
-// Cross-sections are horizontal circles in each center's local east-north
-// tangent plane (so side walls are parallelogram-facetted, not the more
-// general elliptical-cross-section oblique cylinder). Smooth normals.
+// One Geometry covering an entire thermal column: K rings of N_SIDES
+// vertices, smooth normals across rings (each ring's vertex normals are
+// purely radial in its local east-north plane, shared between the bands
+// above and below since vertices aren't duplicated at boundaries), and
+// a per-vertex `color` attribute set from each ring's W via climbScale.
+// Triangle-stripped between consecutive rings. Renders as one draw call
+// per thermal with smooth shading and smooth color interpolation along
+// the column.
+const buildColumnGeometry = (knots, ksAll, climbScale, off) => {
+  const K = ksAll.length
+  const N = N_SIDES
+  if (K < 2) return null
+
+  const numVerts = K * N
+  const pos  = new Float64Array(numVerts * 3)
+  const norm = new Float32Array(numVerts * 3)
+  const col  = new Float32Array(numVerts * 4)
+  const idx  = new Uint32Array((K - 1) * N * 6)
+
+  for (let k = 0; k < K; k++) {
+    const kn = knots.get(ksAll[k])
+    const center = Cartesian3.fromDegrees(
+      kn.lon * 180 / Math.PI, kn.lat * 180 / Math.PI,
+      ksAll[k] * BAND_HEIGHT + off)
+    const m = Transforms.eastNorthUpToFixedFrame(center)
+    const ex = m[0], ey = m[1], ez = m[2]
+    const nx = m[4], ny = m[5], nz = m[6]
+    const r  = kn.r
+    const rgba = climbScale.color(kn.W - THERMAL_COLOR_OFFSET)
+
+    for (let i = 0; i < N; i++) {
+      const th = 2 * Math.PI * i / N
+      const cs = Math.cos(th), sn = Math.sin(th)
+      const dx = cs * ex + sn * nx
+      const dy = cs * ey + sn * ny
+      const dz = cs * ez + sn * nz
+      const vi = (k * N + i) * 3
+      pos[vi    ] = center.x + r * dx
+      pos[vi + 1] = center.y + r * dy
+      pos[vi + 2] = center.z + r * dz
+      norm[vi    ] = dx
+      norm[vi + 1] = dy
+      norm[vi + 2] = dz
+      const ci = (k * N + i) * 4
+      col[ci    ] = rgba[0]
+      col[ci + 1] = rgba[1]
+      col[ci + 2] = rgba[2]
+      col[ci + 3] = CYLINDER_ALPHA
+    }
+  }
+
+  let ii = 0
+  for (let k = 0; k < K - 1; k++) {
+    const r0 = k       * N
+    const r1 = (k + 1) * N
+    for (let i = 0; i < N; i++) {
+      const i1 = (i + 1) % N
+      const a = r0 + i, b = r0 + i1, c = r1 + i1, d = r1 + i
+      idx[ii++] = a; idx[ii++] = b; idx[ii++] = c
+      idx[ii++] = a; idx[ii++] = c; idx[ii++] = d
+    }
+  }
+
+  return new Geometry({
+    attributes: {
+      position: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.DOUBLE,
+        componentsPerAttribute: 3,
+        values: pos,
+      }),
+      normal: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 3,
+        values: norm,
+      }),
+      color: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 4,
+        values: col,
+      }),
+    },
+    indices:        idx,
+    primitiveType:  PrimitiveType.TRIANGLES,
+    boundingSphere: BoundingSphere.fromVertices(pos),
+  })
+}
+
+
+// Custom shaders for the per-vertex-colored thermal column. WebGL 2 /
+// GLSL ES 3.00 syntax (`in`/`out` instead of `attribute`/`varying`,
+// `out_FragColor` instead of `gl_FragColor`). Cesium's Primitive pipeline
+// encodes the high-precision `position` Float64Array into position3DHigh
+// / position3DLow vertex attributes; czm_computePosition recombines them
+// at the eye-relative origin. The `color` and `normal` attributes pass
+// through the pipeline unchanged.
+const COLUMN_VS = `
+in vec3 position3DHigh;
+in vec3 position3DLow;
+in vec3 normal;
+in vec4 color;
+in float batchId;
+
+out vec3 v_positionEC;
+out vec3 v_normalEC;
+out vec4 v_color;
+
+void main() {
+  vec4 p = czm_computePosition();
+  v_positionEC = (czm_modelViewRelativeToEye * p).xyz;
+  v_normalEC   = czm_normal * normal;
+  v_color      = color;
+  gl_Position  = czm_modelViewProjectionRelativeToEye * p;
+}
+`
+
+
+// Fragment shader: simple view-direction diffuse with ambient floor.
+// abs(dot(N, V)) gives a double-sided look on the open translucent
+// cylinder so back-facing triangles aren't black.
+const COLUMN_FS = `
+in vec3 v_positionEC;
+in vec3 v_normalEC;
+in vec4 v_color;
+
+void main() {
+  vec3 N = normalize(v_normalEC);
+  vec3 V = normalize(-v_positionEC);
+  float diffuse = abs(dot(N, V)) * 0.6 + 0.4;
+  out_FragColor = vec4(v_color.rgb * diffuse, v_color.a);
+}
+`
+
+
+const buildColumnAppearance = () => new Appearance({
+  vertexShaderSource:   COLUMN_VS,
+  fragmentShaderSource: COLUMN_FS,
+  translucent:          true,
+  closed:               false,
+  renderState:          Appearance.getDefaultRenderState(true, false, undefined),
+})
+
+
+// Legacy per-band oblique-cylinder geometry. No longer used by the
+// thermal column path (replaced by buildColumnGeometry above) but kept
+// in case other call sites reference it; safe to remove if unused.
 const obliqueCylinderGeometry = (c0, c1, r0, r1) => {
   const m0 = Transforms.eastNorthUpToFixedFrame(c0)
   const m1 = Transforms.eastNorthUpToFixedFrame(c1)
@@ -608,6 +706,53 @@ const buildSegmentKnots = (track, a, b, cosLat0, R_E) => {
 }
 
 
+// Mutate `knots` in place: fill missing integer indices between the
+// bracketing existing knots via linear interpolation, then box-average
+// every knot over ±halfWin neighbors (lon, lat, r, W). Smoothing
+// removes high-frequency jitter from the per-fix fits while preserving
+// large-scale altitude trends. halfWin <= 0 disables smoothing.
+const fillAndSmoothKnots = (knots, halfWin) => {
+  const ks = [...knots.keys()].sort((p, q) => p - q)
+  if (ks.length < 2) return
+  for (let i = 0; i < ks.length - 1; i++) {
+    const ka = ks[i], kb = ks[i + 1]
+    if (kb == ka + 1) continue
+    const aA = knots.get(ka), aB = knots.get(kb)
+    for (let k = ka + 1; k < kb; k++) {
+      const f = (k - ka) / (kb - ka)
+      knots.set(k, {
+        lon: aA.lon + f * (aB.lon - aA.lon),
+        lat: aA.lat + f * (aB.lat - aA.lat),
+        r:   aA.r   + f * (aB.r   - aA.r),
+        W:   aA.W   + f * (aB.W   - aA.W),
+      })
+    }
+  }
+  if (halfWin <= 0) return
+  const ksAll = [...knots.keys()].sort((p, q) => p - q)
+  const smoothed = new Map()
+  for (let idx = 0; idx < ksAll.length; idx++) {
+    const lo = Math.max(0, idx - halfWin)
+    const hi = Math.min(ksAll.length - 1, idx + halfWin)
+    let sumLon = 0, sumLat = 0, sumR = 0, sumW = 0, n = 0
+    for (let j = lo; j <= hi; j++) {
+      const kn = knots.get(ksAll[j])
+      sumLon += kn.lon; sumLat += kn.lat
+      sumR   += kn.r;   sumW   += kn.W
+      n++
+    }
+    smoothed.set(ksAll[idx], {
+      lon: sumLon / n, lat: sumLat / n, r: sumR / n, W: sumW / n,
+    })
+  }
+  for (const [k, v] of smoothed) knots.set(k, v)
+}
+
+
+// Half-window in band units, derived from SMOOTH_HEIGHT_M. Always >= 0.
+const smoothHalfWin = () => Math.max(0, Math.round(SMOOTH_HEIGHT_M / BAND_HEIGHT))
+
+
 // Returns Primitive[] (one per thermal segment) of true oblique cylinder
 // meshes per BAND_HEIGHT band, colored by the band's mean coreStrength.
 const buildThermalCylinders = (flight, scales) => {
@@ -629,47 +774,77 @@ const buildThermalCylinders = (flight, scales) => {
     const [a, b] = t.thermals[s]
     const knots = buildSegmentKnots(t, a, b, cosLat0, R_E)
     if (knots.size < 2) {out.push(null); continue}
-    const ks = [...knots.keys()].sort((p, q) => p - q)
-    const instances = []
-    for (let i = 0; i < ks.length - 1; i++) {
-      const ka = ks[i], kb = ks[i + 1]
-      if (kb != ka + 1) continue                // gap, no band
-      const a0 = knots.get(ka), a1 = knots.get(kb)
-      const c0 = Cartesian3.fromDegrees(
-        a0.lon * 180 / Math.PI, a0.lat * 180 / Math.PI,
-        ka * BAND_HEIGHT + off)
-      const c1 = Cartesian3.fromDegrees(
-        a1.lon * 180 / Math.PI, a1.lat * 180 / Math.PI,
-        kb * BAND_HEIGHT + off)
-      const geom = obliqueCylinderGeometry(c0, c1, a0.r, a1.r)
-      const W    = 0.5 * (a0.W + a1.W)
-      const rgba = climbScale.color(W - THERMAL_COLOR_OFFSET)
-      instances.push(new GeometryInstance({
-        geometry:   geom,
-        // `id` becomes picked.id; uses the standard pick tags so the
-        // existing pick handler treats cylinder hits identically to
-        // line/dot/label hits.
-        id:         {_kind: 'thermal', _idx: s},
-        attributes: {
-          color: ColorGeometryInstanceAttribute.fromColor(
-            new Color(rgba[0], rgba[1], rgba[2], CYLINDER_ALPHA)),
-        },
-      }))
-    }
-    if (!instances.length) {out.push(null); continue}
+    fillAndSmoothKnots(knots, smoothHalfWin())
+    const ksAll = [...knots.keys()].sort((p, q) => p - q)
+    const geom = buildColumnGeometry(knots, ksAll, climbScale, off)
+    if (!geom) {out.push(null); continue}
     out.push(new Primitive({
-      geometryInstances: instances,
-      appearance:        new PerInstanceColorAppearance({
-        translucent:    true,
-        flat:           false,
-        closed:         false,
+      geometryInstances: new GeometryInstance({
+        geometry: geom,
+        // Standard pick tag so cylinder hits are routed identically
+        // to line/dot/label hits in the GlobeViewer pick handler.
+        id: {_kind: 'thermal', _idx: s},
       }),
-      asynchronous:      false,
+      appearance:       buildColumnAppearance(),
+      asynchronous:     false,
+      // Keep our custom `color` vertex attribute intact; the default
+      // compress pipeline doesn't know about it.
+      compressVertices: false,
     }))
   }
   return out
 }
 
+
+// Returns Primitive[] (one per thermal segment) — single PolylineGeometry
+// per segment with per-vertex colors, so Cesium renders the centerline
+// as one continuous polyline with proper miter joins and smooth color
+// interpolation along the line (instead of one Entity polyline per band
+// with hard joins and flat colors per band).
+const buildThermalCenters = (flight, scales) => {
+  const t = flight.track
+  if (!t.coreX || !t.thermals || !t.thermals.length) return []
+  const climbScale = scales && scales.climb
+  if (!climbScale) return []
+  const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
+  const R_E     = 6371000
+  const off     = t.geoidOffset || 0
+  const out     = []
+
+  for (let s = 0; s < t.thermals.length; s++) {
+    const [a, b] = t.thermals[s]
+    const knots = buildSegmentKnots(t, a, b, cosLat0, R_E)
+    if (knots.size < 2) {out.push(null); continue}
+    fillAndSmoothKnots(knots, smoothHalfWin())
+    const ksAll = [...knots.keys()].sort((p, q) => p - q)
+    const positions = []
+    const colors    = []
+    for (const k of ksAll) {
+      const kn = knots.get(k)
+      positions.push(Cartesian3.fromDegrees(
+        kn.lon * 180 / Math.PI, kn.lat * 180 / Math.PI,
+        k * BAND_HEIGHT + off))
+      const rgba = climbScale.color(kn.W - THERMAL_COLOR_OFFSET)
+      colors.push(new Color(rgba[0], rgba[1], rgba[2], 1))
+    }
+    if (positions.length < 2) {out.push(null); continue}
+    out.push(new Primitive({
+      geometryInstances: new GeometryInstance({
+        geometry: new PolylineGeometry({
+          positions,
+          width:           CENTER_LINE_WIDTH,
+          colors,
+          colorsPerVertex: true,
+          arcType:         ArcType.NONE,
+        }),
+        id: {_kind: 'thermal', _idx: s, _role: 'center'},
+      }),
+      appearance:   new PolylineColorAppearance(),
+      asynchronous: false,
+    }))
+  }
+  return out
+}
 
 
 // Shadow wall: one entity holding the vertical wall geometry. When the
@@ -803,6 +978,7 @@ const ENTITY_BUILDERS = {
 
 const PRIMITIVE_BUILDERS = {
   thermalCylinders: (f, scales) => buildThermalCylinders(f, scales),
+  thermalCenters:   (f, scales) => buildThermalCenters(f, scales),
 }
 
 
@@ -834,6 +1010,7 @@ export class FlightLayer {
     }
     this.primitiveGroups = {
       thermalCylinders: null,
+      thermalCenters:   null,
     }
   }
 
@@ -845,7 +1022,7 @@ export class FlightLayer {
     for (const ents of Object.values(this.entityGroups))
       if (ents) for (const e of ents) viewer.entities.add(e)
     for (const prims of Object.values(this.primitiveGroups))
-      if (prims) for (const p of prims) viewer.scene.primitives.add(p)
+      if (prims) for (const p of prims) if (p) viewer.scene.primitives.add(p)
   }
 
 
@@ -855,7 +1032,7 @@ export class FlightLayer {
     for (const ents of Object.values(this.entityGroups))
       if (ents) for (const e of ents) viewer.entities.remove(e)
     for (const prims of Object.values(this.primitiveGroups))
-      if (prims) for (const p of prims) viewer.scene.primitives.remove(p)
+      if (prims) for (const p of prims) if (p) viewer.scene.primitives.remove(p)
     this.viewer = null
   }
 
@@ -893,6 +1070,7 @@ export class FlightLayer {
   rebuildThermals() {
     this._release('thermals')
     this._releasePrim('thermalCylinders')
+    this._releasePrim('thermalCenters')
   }
 
 
@@ -1025,14 +1203,15 @@ export class FlightLayer {
     visit('thermal', this.thermalByIndex)
     visit('glide',   this.glideByIndex)
     visit('dive',    this.diveByIndex)
-    const cyls = this.primitiveGroups.thermalCylinders
-    if (cyls) {
-      for (let s = 0; s < cyls.length; s++) {
-        if (!cyls[s]) continue
-        const visible = SHOW_ALL || ('thermal' == showKind && s == showIdx)
-        cyls[s].show = visible
+    const visitPrims = prims => {
+      if (!prims) return
+      for (let s = 0; s < prims.length; s++) {
+        if (!prims[s]) continue
+        prims[s].show = SHOW_ALL || ('thermal' == showKind && s == showIdx)
       }
     }
+    visitPrims(this.primitiveGroups.thermalCylinders)
+    visitPrims(this.primitiveGroups.thermalCenters)
   }
 
 

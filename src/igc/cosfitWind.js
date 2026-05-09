@@ -27,7 +27,7 @@
 
 const FULL_CIRCLE          = 2 * Math.PI
 const MIN_CIRCLE_FIXES     = 9
-const QUALITY_MAX_RATIO    = 1.0
+const QUALITY_MAX_RATIO    = 2.0          // paraglider bank modulation gives 2-3x sailplane variance
 const MAX_WIND_FIT         = 30
 const MAX_DT_AVG           = 2.0
 const MAX_DT_STEP          = 3.0
@@ -198,11 +198,11 @@ const solve3x3 = (M, r) => {
 
 const estimateQuality = (circleQ, rms) => {
   let q = 5
-  if (0.2 < circleQ) q = 4
-  if (0.3 < circleQ) q = 3
-  if (0.4 < circleQ) q = 2
-  if (0.5 < circleQ) q = 1
-  if (0.7 < circleQ) return 0
+  if (0.4 < circleQ) q = 4
+  if (0.6 < circleQ) q = 3
+  if (0.8 < circleQ) q = 2
+  if (1.0 < circleQ) q = 1
+  if (1.4 < circleQ) return 0
   if (2 < rms) q -= 1
   if (rms < 0.5) q += 1
   if (q < 0) q = 0

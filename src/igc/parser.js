@@ -19,6 +19,9 @@ import {detectCircleMembership} from './circleDetect.js'
 import {estimateCore}      from './coreModel.js'
 import {estimateCoreLSQ}   from './lsqCore.js'
 import {estimateCoreGrad}  from './gradCore.js'
+import {estimateCoreTik}   from './tikCore.js'
+import {estimateCoreCol}   from './colCore.js'
+import {estimateCoreWhar}  from './wharCore.js'
 
 
 // Perpendicular tolerance for Douglas-Peucker decimation, in meters.
@@ -83,8 +86,12 @@ export const trackFromParsed = (parsed, filename = null) => {
   // cosine/closure/vfit/binned/resampled wind estimators) is kept
   // around. Order is the cycle order in the UI; first is default.
   const ACTIVE_MODELS = [
-    {algo: 'lsq',  wind: 'cosfit'},
-    {algo: 'lsq',  wind: 'mean'},
+    {algo: 'whar', wind: 'cosfit'},
+    {algo: 'whar', wind: 'mean'},
+    {algo: 'col',  wind: 'cosfit'},
+    {algo: 'col',  wind: 'mean'},
+    {algo: 'tik',  wind: 'cosfit'},
+    {algo: 'tik',  wind: 'mean'},
     {algo: 'grad', wind: 'cosfit'},
     {algo: 'grad', wind: 'mean'},
   ]
@@ -92,6 +99,9 @@ export const trackFromParsed = (parsed, filename = null) => {
     ekf:  estimateCore,
     lsq:  estimateCoreLSQ,
     grad: estimateCoreGrad,
+    tik:  estimateCoreTik,
+    col:  estimateCoreCol,
+    whar: estimateCoreWhar,
   }
 
   // Wind: only estimate the algos actually referenced. Canonical
