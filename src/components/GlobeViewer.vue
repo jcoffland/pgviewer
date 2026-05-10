@@ -99,6 +99,7 @@ export default {
     showOnlyCores:     Boolean,
     showWaypoints:     Boolean,
     showThermals:      Boolean,
+    showThermalTraces: Boolean,
     showGlides:        Boolean,
     showDives:         Boolean,
     showRoute:         Boolean,
@@ -213,6 +214,7 @@ export default {
     showOnlyCores:     'syncVisibility',
     showWaypoints:     'syncVisibility',
     showThermals:      'syncVisibility',
+    showThermalTraces: 'syncTracesVisibility',
     showGlides:        'syncVisibility',
     showDives:         'syncVisibility',
     showRoute:         'syncVisibility',
@@ -304,6 +306,10 @@ export default {
           if (layer.coloringKey != wantKey ||
               (rebuildAll && dependsOnScales))
             layer.rebuildTrack(this.viewer, wantKey)
+          // Tracer colors come from the climb scale only — rebuild them
+          // only when membership shifted (which is what changes scales),
+          // not on every coloring-mode swap.
+          if (rebuildAll) layer.rebuildTraces(this.viewer)
           const terrainChanged = layer.flight.terrainHeights != f.terrainHeights
           layer.flight = f
           if (terrainChanged) layer.rebuildShadowWall(this.viewer)
@@ -317,6 +323,10 @@ export default {
         this.syncVisibility()
         this.syncHover()
       }
+      // Newly-created layers don't have traces enabled by default; push
+      // the current toggle state so they appear if it's on.
+      if (added.length && this.showThermalTraces)
+        for (const l of added) l.setTracesEnabled(true)
       if (added.length) this.flyToLayers(added)
 
       // Sample terrain only for the currently-selected flight, on demand.
@@ -343,6 +353,16 @@ export default {
           enabled: this.trailMode,
           windowS: this.trailWindowS,
         })
+      this.syncHover()
+    },
+
+
+    // Toggle thermal-traces (Lagrangian parcel projections) on every
+    // layer. Builds the heavy traces primitive on first enable for each
+    // layer; subsequent toggles are O(1) primitive add/remove.
+    syncTracesVisibility() {
+      for (const layer of this.layers.values())
+        layer.setTracesEnabled(this.showThermalTraces)
       this.syncHover()
     },
 

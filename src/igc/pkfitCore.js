@@ -25,7 +25,7 @@
 //      The window slides across the thermal so the core estimate evolves
 //      smoothly along the climb.
 //   4. R fixed at 300m. W via local netto-median back-projection through
-//      the W·exp(ρ²/R²) Wharington model (same recipe as agrad/atik).
+//      the W·exp(-ρ²/R²) Gaussian lift profile (same recipe as agrad/atik).
 
 const W_HALF       = 45      // ± time-window half-width for both
                              // position estimation and W back-projection

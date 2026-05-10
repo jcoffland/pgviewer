@@ -9,7 +9,7 @@
 import {
   Appearance, ArcType, BoundingSphere, Cartesian2, Cartesian3, Color,
   ComponentDatatype, Entity, Geometry, GeometryAttribute, GeometryInstance,
-  HeightReference, HorizontalOrigin, LabelStyle, Material,
+  HeightReference, HorizontalOrigin, LabelStyle, Material, Matrix4,
   PolylineColorAppearance, PolylineCollection, PolylineGeometry, Primitive,
   PrimitiveType, Transforms, VerticalOrigin,
 } from 'cesium'
@@ -434,6 +434,351 @@ const buildTrailPrimitive = (flight, key, scale) => {
   })
   prim._pgvTrailMaterial = material
   prim._pgvTrailT0       = t0
+  return prim
+}
+
+
+// ---------- thermal-traces (Lagrangian parcel projections) ------------
+//
+// One tracer per qualifying fix inside any track.thermals[] segment: a
+// straight line through (origin lat/lon/alt, t_origin), projected forward
+// and backward by the local wind (horizontally) and the fix's own netto
+// climb rate W (vertically). The line spans 2N+1 altitude steps of
+// STEP_ALT meters; alpha fades linearly over a ±TIME_HORIZON time window.
+//
+// All trajectory geometry is computed in the vertex shader. Per-vertex
+// attributes carry the origin position (split into Cesium high/low),
+// the local ENU basis, wind, W, color, origin time, and stepIdx; only
+// stepIdx and side vary within a tracer's vertices.
+//
+// Trail-mode reuses the same uniforms as the track ribbon — when on,
+// fixes whose origin time is outside [currentTime − windowS, currentTime]
+// are discarded, so tracers fade in as the scrubber reaches each origin.
+
+const TRACES_HALF_WIDTH_PX  = 0.75  // thinner than the track (1.5)
+const TRACES_STEP_ALT_M     = 25    // matches BAND_HEIGHT
+const TRACES_N_STEPS        = 24    // ±12 steps → ±300 m vertical envelope
+const TRACES_TIME_HORIZON_S = 120
+const TRACES_NETTO_THRESHOLD = 0.25
+const TRACES_SINK_CONST      = 1.5
+
+const TRACES_VS = `
+in vec3 position3DHigh;
+in vec3 position3DLow;
+in vec3 east;
+in vec3 north;
+in vec3 up;
+in vec2 wind;
+in float W;
+in vec4 color;
+in float originTime;
+in float stepIdx;
+in float side;
+in float batchId;
+
+out vec4 v_color;
+out float v_dt;
+out float v_originTime;
+out float v_side;
+
+const float HALF_WIDTH_PX = ${TRACES_HALF_WIDTH_PX};
+const float STEP_ALT      = ${TRACES_STEP_ALT_M}.0;
+
+void main() {
+  // Trajectory offset for this step (signed altitude * basis).
+  float dAlt = stepIdx * STEP_ALT;
+  float dt   = dAlt / W;
+  vec3 offset = east * (wind.x * dt) + north * (wind.y * dt) + up * dAlt;
+
+  // Origin in eye-relative space, then translate.
+  vec4 p0 = czm_computePosition() + vec4(offset, 0.0);
+
+  // One step further along the trajectory, for screen-space line widening.
+  float dAlt1 = (stepIdx + 1.0) * STEP_ALT;
+  float dt1   = dAlt1 / W;
+  vec3 offset1 = east * (wind.x * dt1) + north * (wind.y * dt1) + up * dAlt1;
+  vec4 p1 = czm_computePosition() + vec4(offset1, 0.0);
+
+  vec4 cs0 = czm_modelViewProjectionRelativeToEye * p0;
+  vec4 cs1 = czm_modelViewProjectionRelativeToEye * p1;
+
+  vec2 vp   = czm_viewport.zw;
+  vec2 ndc0 = cs0.xy / cs0.w;
+  vec2 ndc1 = cs1.xy / cs1.w;
+  vec2 dirPx = (ndc1 - ndc0) * 0.5 * vp;
+  float len  = length(dirPx);
+  vec2 dirN  = (len > 1e-6) ? (dirPx / len) : vec2(1.0, 0.0);
+  vec2 nrmPx = vec2(-dirN.y, dirN.x) * side * HALF_WIDTH_PX;
+  vec2 nrmNdc = nrmPx / vp * 2.0;
+
+  cs0.xy += nrmNdc * cs0.w;
+
+  v_color      = color;
+  v_dt         = dt;
+  v_originTime = originTime;
+  v_side       = side;
+  gl_Position  = cs0;
+}
+`
+
+const TRACES_FS = `
+in vec4 v_color;
+in float v_dt;
+in float v_originTime;
+in float v_side;
+
+uniform float currentTime;
+uniform float windowS;
+uniform float fadeFrac;
+uniform float trailEnabled;
+
+const float TIME_HORIZON = ${TRACES_TIME_HORIZON_S}.0;
+
+void main() {
+  // Linear confidence fade with |dt|.
+  float confAlpha = max(0.0, 1.0 - abs(v_dt) / TIME_HORIZON);
+  if (confAlpha <= 0.0) discard;
+
+  // Trail-mode origin-time fade (matches track ribbon's fragment shader).
+  float trailAlpha = 1.0;
+  if (trailEnabled > 0.5) {
+    float dtOrigin = currentTime - v_originTime;
+    if (dtOrigin > windowS || dtOrigin < 0.0) discard;
+    float fadeStart = windowS * (1.0 - fadeFrac);
+    if (dtOrigin > fadeStart && fadeFrac > 0.0)
+      trailAlpha = (windowS - dtOrigin) / max(windowS * fadeFrac, 1e-6);
+  }
+
+  float aa = fwidth(v_side);
+  float aaAlpha = 1.0 - smoothstep(1.0 - aa, 1.0, abs(v_side));
+  out_FragColor = vec4(v_color.rgb,
+                       v_color.a * confAlpha * trailAlpha * aaAlpha);
+}
+`
+
+
+const buildTracesMaterial = () => {
+  const mat = new Material({
+    fabric: {
+      type: 'PgvTracesMaterial',
+      uniforms: {
+        currentTime:  0,
+        windowS:      60,
+        fadeFrac:     0.25,
+        trailEnabled: 0,
+      },
+      source: 'czm_material czm_getMaterial(czm_materialInput m) ' +
+              '{ return czm_getDefaultMaterial(m); }',
+    },
+    translucent: true,
+  })
+  const u = mat.uniforms
+  mat._uniforms = {
+    currentTime:  () => u.currentTime,
+    windowS:      () => u.windowS,
+    fadeFrac:     () => u.fadeFrac,
+    trailEnabled: () => u.trailEnabled,
+  }
+  return mat
+}
+
+
+const buildTracesAppearance = material => new Appearance({
+  material,
+  vertexShaderSource:   TRACES_VS,
+  fragmentShaderSource: TRACES_FS,
+  translucent:          true,
+  closed:               false,
+  renderState:          Appearance.getDefaultRenderState(true, false, undefined),
+})
+
+
+// Build per-tracer Geometry: 2*(2N+1) vertices per tracer, sorted by
+// origin time so trail-mode/scrub filtering can clip a prefix. Returns
+// null when the flight has no qualifying tracers.
+const buildTracesGeometry = (flight, scale) => {
+  const track = flight.track
+  if (!track.thermals || !track.thermals.length) return null
+  if (!track.windX) return null
+
+  const off = track.geoidOffset || 0
+  const t0  = track.t[0]
+
+  // Collect tracer origin records first so we can sort by time.
+  const origs = []
+  for (const seg of track.thermals) {
+    const [a, b] = seg
+    for (let i = a; i <= b; i++) {
+      const climb = track.climb[i]
+      const wx    = track.windX[i]
+      const wy    = track.windY[i]
+      if (!Number.isFinite(climb)) continue
+      if (!Number.isFinite(wx) || !Number.isFinite(wy)) continue
+      const W = climb + TRACES_SINK_CONST
+      if (W < TRACES_NETTO_THRESHOLD) continue
+      const lat = track.lat[i], lon = track.lon[i], ele = track.ele[i]
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(ele))
+        continue
+      let r = 1, g = 1, b2 = 1, a2 = 1
+      if (scale) {
+        const di = scale.discretize(climb, N_BUCKETS)
+        const c  = scale.gradient(di / (N_BUCKETS - 1))
+        r = c[0]; g = c[1]; b2 = c[2]; a2 = c[3]
+      }
+      origs.push({lat, lon, ele: ele + off, t: track.t[i] - t0,
+                  W, wx, wy, r, g, b: b2, a: a2})
+    }
+  }
+  if (!origs.length) return null
+  origs.sort((p, q) => p.t - q.t)
+
+  const T = origs.length
+  const N = TRACES_N_STEPS
+  const STEPS = 2 * N + 1
+  const VPT   = STEPS * 2                 // vertices per tracer (left/right per step)
+  const V     = T * VPT
+
+  // Batch lat/lon/ele → Cartesian once.
+  const flat = new Array(T * 3)
+  for (let i = 0; i < T; i++) {
+    flat[i * 3    ] = origs[i].lon * 180 / Math.PI
+    flat[i * 3 + 1] = origs[i].lat * 180 / Math.PI
+    flat[i * 3 + 2] = origs[i].ele
+  }
+  const carts = Cartesian3.fromDegreesArrayHeights(flat)
+
+  const pos    = new Float64Array(V * 3)
+  const eastA  = new Float32Array(V * 3)
+  const northA = new Float32Array(V * 3)
+  const upA    = new Float32Array(V * 3)
+  const windA  = new Float32Array(V * 2)
+  const Warr   = new Float32Array(V)
+  const colA   = new Float32Array(V * 4)
+  const otim   = new Float32Array(V)
+  const sidx   = new Float32Array(V)
+  const sde    = new Float32Array(V)
+
+  // Reusable Matrix4 holder for the ENU basis at each origin.
+  const mat = new Matrix4()
+
+  for (let i = 0; i < T; i++) {
+    const o    = origs[i]
+    const cart = carts[i]
+    Transforms.eastNorthUpToFixedFrame(cart, undefined, mat)
+    // Cesium Matrix4 is column-major: east = col 0, north = col 1, up = col 2.
+    const eX = mat[0], eY = mat[1], eZ = mat[2]
+    const nX = mat[4], nY = mat[5], nZ = mat[6]
+    const uX = mat[8], uY = mat[9], uZ = mat[10]
+
+    const base = i * VPT
+    for (let s = -N; s <= N; s++) {
+      for (let k = 0; k < 2; k++) {
+        const v = base + (s + N) * 2 + k
+        pos   [v * 3    ] = cart.x
+        pos   [v * 3 + 1] = cart.y
+        pos   [v * 3 + 2] = cart.z
+        eastA [v * 3    ] = eX
+        eastA [v * 3 + 1] = eY
+        eastA [v * 3 + 2] = eZ
+        northA[v * 3    ] = nX
+        northA[v * 3 + 1] = nY
+        northA[v * 3 + 2] = nZ
+        upA   [v * 3    ] = uX
+        upA   [v * 3 + 1] = uY
+        upA   [v * 3 + 2] = uZ
+        windA [v * 2    ] = o.wx
+        windA [v * 2 + 1] = o.wy
+        Warr  [v]         = o.W
+        colA  [v * 4    ] = o.r
+        colA  [v * 4 + 1] = o.g
+        colA  [v * 4 + 2] = o.b
+        colA  [v * 4 + 3] = o.a
+        otim  [v]         = o.t
+        sidx  [v]         = s
+        sde   [v]         = k == 0 ? -1 : 1
+      }
+    }
+  }
+
+  // Two triangles per consecutive step pair, T tracers.
+  const numIdx = T * (2 * N) * 6
+  const idx = new Uint32Array(numIdx)
+  let ii = 0
+  for (let i = 0; i < T; i++) {
+    const base = i * VPT
+    for (let s = 0; s < 2 * N; s++) {
+      const a = base + s * 2,  b = a + 1
+      const c = a + 2,         d = c + 1
+      idx[ii++] = a; idx[ii++] = b; idx[ii++] = c
+      idx[ii++] = b; idx[ii++] = d; idx[ii++] = c
+    }
+  }
+
+  const geom = new Geometry({
+    attributes: {
+      position: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.DOUBLE,
+        componentsPerAttribute: 3, values: pos,
+      }),
+      east: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 3, values: eastA,
+      }),
+      north: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 3, values: northA,
+      }),
+      up: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 3, values: upA,
+      }),
+      wind: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 2, values: windA,
+      }),
+      W: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 1, values: Warr,
+      }),
+      color: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 4, values: colA,
+      }),
+      originTime: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 1, values: otim,
+      }),
+      stepIdx: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 1, values: sidx,
+      }),
+      side: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.FLOAT,
+        componentsPerAttribute: 1, values: sde,
+      }),
+    },
+    indices:        idx,
+    primitiveType:  PrimitiveType.TRIANGLES,
+    boundingSphere: BoundingSphere.fromVertices(pos),
+  })
+  return geom
+}
+
+
+// Returns a Primitive or null if the flight has no qualifying tracers.
+const buildTracesPrimitive = (flight, scale) => {
+  const geom = buildTracesGeometry(flight, scale)
+  if (!geom) return null
+  const t0         = flight.track.t[0]
+  const material   = buildTracesMaterial()
+  const appearance = buildTracesAppearance(material)
+  const prim = new Primitive({
+    geometryInstances: new GeometryInstance({geometry: geom}),
+    appearance,
+    asynchronous: false,
+  })
+  prim._pgvTracesMaterial = material
+  prim._pgvTracesT0       = t0
   return prim
 }
 
@@ -1284,6 +1629,17 @@ export class FlightLayer {
     this.diveByIndex    = []
 
     this.trackColl = this._buildTrackPrimitive()
+    // Tracks the user-driven visibility of THIS flight (i.e. whether the
+    // pilot is hidden via the side list or "Show only selected"). Used
+    // to gate dependent primitives like the thermal-traces overlay.
+    this.trackVisible = true
+
+    // Thermal-traces (Lagrangian parcel projections). Built lazily on
+    // first show because the geometry is much heavier than the track.
+    // null until built; may also be null after build if the flight has
+    // no qualifying tracers.
+    this.tracesColl    = null
+    this.tracesEnabled = false
 
     // null entries are built on first visibility request.
     this.entityGroups = {
@@ -1301,6 +1657,11 @@ export class FlightLayer {
     if (this.viewer) return
     this.viewer = viewer
     viewer.scene.primitives.add(this.trackColl)
+    if (this.tracesColl) {
+      viewer.scene.primitives.add(this.tracesColl)
+      this._tracesAttached = true
+      this.tracesColl.show = this.tracesEnabled && this.trackVisible
+    }
     for (const ents of Object.values(this.entityGroups))
       if (ents) for (const e of ents) viewer.entities.add(e)
     for (const prims of Object.values(this.primitiveGroups))
@@ -1311,6 +1672,10 @@ export class FlightLayer {
   detach(viewer) {
     if (!this.viewer) return
     viewer.scene.primitives.remove(this.trackColl)
+    if (this.tracesColl && this._tracesAttached) {
+      try {viewer.scene.primitives.remove(this.tracesColl)} catch (e) {}
+      this._tracesAttached = false
+    }
     for (const ents of Object.values(this.entityGroups))
       if (ents) for (const e of ents) viewer.entities.remove(e)
     for (const prims of Object.values(this.primitiveGroups))
@@ -1324,12 +1689,79 @@ export class FlightLayer {
   // trailOpts: omit (undefined) to leave the current trail mode
   // unchanged, pass an object {windowS, fadeFrac} to enter trail mode,
   // or pass null to exit trail mode.
+  //
+  // Note: this does NOT rebuild thermal-traces. Tracer colors depend
+  // only on the climb scale (not on the active coloring key), so they
+  // are invariant under coloring-mode changes. Membership changes that
+  // shift the climb scale require a separate `rebuildTraces` call from
+  // the caller.
   rebuildTrack(viewer, coloringKey, trailOpts) {
     this.coloringKey = coloringKey
     if (trailOpts !== undefined) this.trailOpts = trailOpts
     if (this.viewer) viewer.scene.primitives.remove(this.trackColl)
     this.trackColl = this._buildTrackPrimitive()
     if (this.viewer) viewer.scene.primitives.add(this.trackColl)
+  }
+
+
+  // Rebuild thermal-traces if they're currently enabled. Used when the
+  // climb scale shifts (membership change) and the cached per-tracer
+  // colors are stale. No-op when traces are disabled or never built.
+  rebuildTraces(viewer) {
+    if (!this.tracesColl) return
+    if (this.viewer && this._tracesAttached) {
+      try {viewer.scene.primitives.remove(this.tracesColl)} catch (e) {}
+      this._tracesAttached = false
+    }
+    this.tracesColl = null
+    if (!this.tracesEnabled) return
+    if (!this._ensureTracesPrimitive()) return
+    if (this.viewer) {
+      viewer.scene.primitives.add(this.tracesColl)
+      this._tracesAttached = true
+      this.tracesColl.show = this.trackVisible
+    }
+  }
+
+
+  // Build the traces primitive once (lazy) and stash on this.tracesColl.
+  // Returns true if a primitive is now available, false if there are no
+  // qualifying tracers for this flight.
+  _ensureTracesPrimitive() {
+    if (this.tracesColl) return true
+    const scale = this.scales.climb
+    const prim = buildTracesPrimitive(this.flight, scale)
+    if (!prim) return false
+    // Sync the existing trail uniforms onto the freshly-built primitive.
+    const u = prim._pgvTracesMaterial.uniforms
+    if (this.trailOpts) {
+      u.windowS      = this.trailOpts.windowS
+      u.fadeFrac     = this.trailOpts.fadeFrac
+      u.trailEnabled = 1
+    } else {
+      u.trailEnabled = 0
+    }
+    this.tracesColl = prim
+    return true
+  }
+
+
+  // Toggle thermal-traces visibility. Builds the primitive on first
+  // enable; subsequent toggles flip the primitive's `.show` flag in
+  // place. Visibility AND the parent track's visibility both have to
+  // be true for the traces to render.
+  setTracesEnabled(enabled) {
+    enabled = !!enabled
+    this.tracesEnabled = enabled
+    if (enabled) {
+      if (!this._ensureTracesPrimitive()) return
+      if (this.viewer && !this._tracesAttached) {
+        this.viewer.scene.primitives.add(this.tracesColl)
+        this._tracesAttached = true
+      }
+    }
+    if (this.tracesColl)
+      this.tracesColl.show = enabled && this.trackVisible
   }
 
 
@@ -1357,8 +1789,11 @@ export class FlightLayer {
   // seconds timestamp (matching track.t). No-op outside trail mode.
   setTrailTime(tWall) {
     const prim = this.trackColl
-    if (!prim || !prim._pgvTrailMaterial) return
-    prim._pgvTrailMaterial.uniforms.currentTime = tWall - prim._pgvTrailT0
+    if (prim && prim._pgvTrailMaterial)
+      prim._pgvTrailMaterial.uniforms.currentTime = tWall - prim._pgvTrailT0
+    const tprim = this.tracesColl
+    if (tprim && tprim._pgvTracesMaterial)
+      tprim._pgvTracesMaterial.uniforms.currentTime = tWall - tprim._pgvTracesT0
   }
 
 
@@ -1373,12 +1808,15 @@ export class FlightLayer {
       if (windowS  != null) this.trailOpts.windowS  = windowS
       if (fadeFrac != null) this.trailOpts.fadeFrac = fadeFrac
     }
-    const prim = this.trackColl
-    if (!prim || !prim._pgvTrailMaterial) return
-    const u = prim._pgvTrailMaterial.uniforms
-    if (enabled  != null) u.trailEnabled = enabled ? 1 : 0
-    if (windowS  != null) u.windowS      = windowS
-    if (fadeFrac != null) u.fadeFrac     = fadeFrac
+    const apply = mat => {
+      if (!mat) return
+      const u = mat.uniforms
+      if (enabled  != null) u.trailEnabled = enabled ? 1 : 0
+      if (windowS  != null) u.windowS      = windowS
+      if (fadeFrac != null) u.fadeFrac     = fadeFrac
+    }
+    apply(this.trackColl?._pgvTrailMaterial)
+    apply(this.tracesColl?._pgvTracesMaterial)
   }
 
 
@@ -1474,7 +1912,10 @@ export class FlightLayer {
 
 
   setTrackVisible(v) {
+    this.trackVisible = v
     this.trackColl.show = v
+    if (this.tracesColl)
+      this.tracesColl.show = v && this.tracesEnabled
   }
 
 

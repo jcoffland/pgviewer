@@ -82,6 +82,7 @@ export default {
       coloringScope:     this.loadStr ('pg-viewer-coloring-scope',   'selected'),
       trailMode:         this.loadBool('pg-viewer-trail-mode',       false),
       trailWindowS:      this.loadNum ('pg-viewer-trail-window',     60),
+      showThermalTraces: this.loadBool('pg-viewer-thermal-traces',   false),
       showDot:           this.loadBool('pg-viewer-show-dot',         true),
       colorings:         COLORINGS,
       activeBottomTab:   'altitude',
@@ -196,6 +197,7 @@ export default {
     coloringScope  (v) {this.saveStr ('pg-viewer-coloring-scope',   v)},
     trailMode      (v) {this.saveBool('pg-viewer-trail-mode',       v)},
     trailWindowS   (v) {this.saveNum ('pg-viewer-trail-window',     v)},
+    showThermalTraces(v) {this.saveBool('pg-viewer-thermal-traces',   v)},
     showDot        (v) {this.saveBool('pg-viewer-show-dot',         v)},
   },
 
@@ -769,6 +771,7 @@ export default {
         :show-only-cores='showOnlyCores',
         :show-waypoints='showWaypoints',
         :show-thermals='showThermals',
+        :show-thermal-traces='showThermalTraces',
         :show-glides='showGlides',
         :show-dives='showDives',
         :show-route='showRoute',
@@ -900,6 +903,9 @@ export default {
           label.option(:title='"Render only the part of each track within ±window seconds of the hover time, fading at the ends"')
             input(type='checkbox', v-model='trailMode')
             span.lbl {{ $t('Trail mode') }}
+          label.option(:title='"Render Lagrangian parcel projections from each lifting fix in a thermal: a short line through the fix extrapolated by the local wind and the fix\'s lift, fading with confidence over ±60 s"')
+            input(type='checkbox', v-model='showThermalTraces')
+            span.lbl {{ $t('Show thermal traces') }}
         .trail-row(v-if='trailMode', :title='"Half-width of the visible trail in seconds"')
           span.lbl {{ $t('Trail window') }}
           input(type='range', min='5', max='300', step='5', v-model.number='trailWindowS')

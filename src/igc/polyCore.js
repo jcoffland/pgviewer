@@ -15,7 +15,7 @@
 // unimodal thermal and we bail.
 //
 // W at the core is just the surface value at (xc, yc). R follows from
-// the local curvature: a Wharington bell W·exp(-ρ²/R²) has Hessian
+// the local curvature: a Gaussian bell W·exp(-ρ²/R²) has Hessian
 // trace -4W/R² near the core, while the fitted surface has Hessian
 // trace 2(d+f). Equating gives R² = -2W / (d+f).
 //

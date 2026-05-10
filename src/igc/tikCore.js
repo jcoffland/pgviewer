@@ -20,7 +20,8 @@
 // where the strong lift actually is.
 //
 // W and R extraction unchanged from gradCore (median of per-fix
-// estimates from the Wharington model, using the same lift floor).
+// estimates via the Gaussian lift profile W·exp(-ρ²/R²), using the
+// same lift floor).
 //
 // Pilot positions are in the air-mass frame; same wind-corrected steps
 // as gradCore/lsqCore/coreModel.

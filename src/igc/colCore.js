@@ -25,8 +25,8 @@
 // position (so coreX/Y stay offsets-from-pilot like the other models).
 //
 // R and W extracted per altitude band as the median of per-fix
-// estimates from the Wharington model, then linearly interpolated
-// per-fix by altitude.
+// estimates via the Gaussian lift profile W·exp(-ρ²/R²), then
+// linearly interpolated per-fix by altitude.
 //
 // Pilot positions are in air-mass frame; same wind-corrected steps as
 // gradCore/tikCore/lsqCore/coreModel.
@@ -198,7 +198,7 @@ const runSegment = (track, a, b, cosLat0,
   // pilot position p_i in its OWN gradient direction n_i. Many such
   // rays from different positions per altitude triangulate the core.
   // Lift² weighting amplifies strong-lift fixes (which also have
-  // cleaner gradients per the Wharington model).
+  // cleaner gradients per the Gaussian lift profile).
   for (let k = 0; k < m; k++) {
     if (!ok[k]) continue
     const e = ele[a2 + k]
@@ -223,8 +223,9 @@ const runSegment = (track, a, b, cosLat0,
   const c = solve8x8(A, r)
   if (!c) return
 
-  // Per-band R and W from the median of per-fix Wharington estimates,
-  // using the smoothed core position at the band's altitude.
+  // Per-band R and W from the median of per-fix back-projected
+  // estimates via the Gaussian lift profile W·exp(-ρ²/R²), using the
+  // smoothed core position at the band's altitude.
   const bandR = new Array(nBands).fill(NaN)
   const bandW = new Array(nBands).fill(NaN)
   for (let bi = 0; bi < nBands; bi++) {

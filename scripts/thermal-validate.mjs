@@ -35,6 +35,8 @@ const MODELS = [
   'atik cosfit',
   'agrad cosfit',
   'pkfit cosfit',
+  'parcel cosfit',
+  'parband cosfit',
   'naive cosfit',  // floor-reference: core at pilot's own position, R=∞
 ]
 
@@ -111,6 +113,7 @@ const TRUTH_TOP_FRAC    = 0.05
 const TRUTH_MIN_FIXES   = 20
 const TRUTH_MIN_TOP     = 3
 const TRUTH_TIME_WIN_S  = 30
+const TRUTH_FLOOR_FRAC  = 0.20    // drop the weakest 20% of pooled top-5%
 
 
 // Process one thermal and return its accumulated stats. Pulled out so
@@ -126,14 +129,19 @@ const TRUTH_TIME_WIN_S  = 30
 //               samples (the lowest-rawCount model is the culprit).
 //   coreDist  — per-model {sum, n} of nearest leave-one-out candidate
 //               distances (pass 2: core-position accuracy).
+//   selfFit   — per-model {sumSq, n} of coreResid² (pass 3: self-fit
+//               RMS). Diagnostic only — gameable via small core
+//               offset + W rescaling, so not a ranking metric.
 const processThermal = async (thermal, trackFromParsed, IGCParser) => {
   const stats = {}
   const rawCounts = {}
   const coreDist = {}
+  const selfFit = {}
   for (const m of MODELS) {
     stats[m] = {overall: newStat(), buckets: RHO_BUCKETS.map(() => newStat())}
     rawCounts[m] = 0
     coreDist[m] = {sum: 0, n: 0}
+    selfFit[m] = {sumSq: 0, n: 0}
   }
   {
     // Parse every participating pilot's snippet IGC. trackFromParsed
@@ -254,9 +262,17 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
     }
 
     // ── Pass 2: core-position accuracy via leave-one-out + nearest-candidate ──
-    // Build per-pilot top-TRUTH_TOP_FRAC candidate lists (fixes where this
-    // pilot was climbing strongly — proxies for "core was here at time t").
-    const candidatesByPilot = new Map()
+    // (1) Per-pilot top-TRUTH_TOP_FRAC by netto: candidate proxies for
+    //     "core was here at time t" (where this pilot was climbing
+    //     strongly relative to themselves).
+    // (2) Pool all surviving fixes across all pilots and drop those
+    //     whose netto is below the TRUTH_FLOOR_FRAC-th percentile of
+    //     the pool. This removes the "lazy pilot" bias — a pilot
+    //     whose entire top-5% sits below the cluster's overall
+    //     strength gets filtered out completely. Threshold is fully
+    //     adaptive to the cluster (no magic constants).
+    const perPilotTop = new Map()
+    const pool = []
     for (const F of flights) {
       const climb = F.track.climb
       const tArr  = F.track.t
@@ -275,11 +291,27 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
                               Math.floor(nettos.length * TRUTH_TOP_FRAC))
       const cands = []
       for (let k = 0; k < cutoff && k < nettos.length; k++) {
-        const {i} = nettos[k]
-        cands.push({t: tArr[i], lat: latArr[i], lon: lonArr[i]})
+        const {i, n} = nettos[k]
+        const cand = {t: tArr[i], lat: latArr[i], lon: lonArr[i], n}
+        cands.push(cand)
+        pool.push(cand)
       }
-      cands.sort((a, b) => a.t - b.t)
-      candidatesByPilot.set(F.pilotId, cands)
+      perPilotTop.set(F.pilotId, cands)
+    }
+
+    // Apply the floor: drop fixes whose netto is below the
+    // TRUTH_FLOOR_FRAC-th percentile of the pool, then re-group by pilot.
+    const candidatesByPilot = new Map()
+    if (pool.length > 0) {
+      const sorted = pool.slice().sort((a, b) => a.n - b.n)
+      const floorIdx = Math.floor(sorted.length * TRUTH_FLOOR_FRAC)
+      const floorN = sorted[floorIdx].n
+      for (const [pid, cands] of perPilotTop) {
+        const kept = cands.filter(c => c.n >= floorN)
+        if (kept.length == 0) continue
+        kept.sort((a, b) => a.t - b.t)
+        candidatesByPilot.set(pid, kept)
+      }
     }
 
     // For each cluster-member pilot B, score each model's predicted core
@@ -338,8 +370,38 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
         }
       }
     }
+
+    // ── Pass 3: self-fit residual (diagnostic) ──
+    // For every pilot in the cluster, walk every fix and accumulate
+    // the squared coreResid per model. The self-fit RMS = sqrt(sumSq/n)
+    // measures internal coherence — how well the model's stored
+    // (W, R, core position) reproduces the pilot's own measured lift.
+    // GAMEABLE: any model can drive this to zero by offsetting the core
+    // slightly from the pilot's position and back-computing W to satisfy
+    // `W·exp(-dist²/R²) = actual`. So this is NOT a ranking metric;
+    // it's a sanity check that the model's parameters are internally
+    // self-consistent.
+    for (const F of flights) {
+      const tms = []
+      let allModelsPresent = true
+      for (let mi = 0; mi < NM; mi++) {
+        const tm = F.track.thermalModels?.[mi]
+        if (!tm || tm.name !== MODELS[mi]) {allModelsPresent = false; break}
+        tms.push(tm)
+      }
+      if (!allModelsPresent) continue
+      const nFix = F.track.lat.length
+      for (let i = 0; i < nFix; i++) {
+        for (let mi = 0; mi < NM; mi++) {
+          const re = tms[mi].coreResid?.[i]
+          if (!Number.isFinite(re)) continue
+          selfFit[MODELS[mi]].sumSq += re * re
+          selfFit[MODELS[mi]].n++
+        }
+      }
+    }
   }
-  return {stats, rawCounts, coreDist}
+  return {stats, rawCounts, coreDist, selfFit}
 }
 
 
@@ -353,9 +415,9 @@ if (!isMainThread) {
   parentPort.postMessage({type: 'ready'})
   parentPort.on('message', async msg => {
     if (msg.type == 'task') {
-      const {stats, rawCounts, coreDist} = await processThermal(
+      const {stats, rawCounts, coreDist, selfFit} = await processThermal(
         msg.thermal, trackFromParsed, IGCParser)
-      parentPort.postMessage({type: 'result', stats, rawCounts, coreDist})
+      parentPort.postMessage({type: 'result', stats, rawCounts, coreDist, selfFit})
     } else if (msg.type == 'done') {
       process.exit(0)
     }
@@ -385,9 +447,11 @@ const runWorkerPool = async thermals => {
   const queue = thermals.slice()
   const pooled = {}
   const pooledCoreDist = {}
+  const pooledSelfFit = {}
   for (const m of MODELS) {
     pooled[m] = {overall: newStat(), buckets: RHO_BUCKETS.map(() => newStat())}
     pooledCoreDist[m] = {sum: 0, n: 0}
+    pooledSelfFit[m] = {sumSq: 0, n: 0}
   }
   const perThermal = []  // [{thermalId, stats, rawCounts, coreDist}, ...]
   const merge2 = (a, b) => {
@@ -411,13 +475,18 @@ const runWorkerPool = async thermals => {
         if (msg.type == 'result') {
           perThermal.push({thermalId: w._currentThermalId,
                            stats: msg.stats, rawCounts: msg.rawCounts,
-                           coreDist: msg.coreDist})
+                           coreDist: msg.coreDist, selfFit: msg.selfFit})
           for (const m of MODELS) {
             merge2(pooled[m], msg.stats[m])
             const cd = msg.coreDist?.[m]
             if (cd) {
               pooledCoreDist[m].sum += cd.sum
               pooledCoreDist[m].n   += cd.n
+            }
+            const sf = msg.selfFit?.[m]
+            if (sf) {
+              pooledSelfFit[m].sumSq += sf.sumSq
+              pooledSelfFit[m].n     += sf.n
             }
           }
           dispatch(w)
@@ -426,7 +495,8 @@ const runWorkerPool = async thermals => {
       w.on('error', reject)
       w.on('exit', code => {
         if (code != 0) return reject(new Error(`worker exit ${code}`))
-        if (--liveWorkers == 0) resolve({pooled, perThermal, pooledCoreDist})
+        if (--liveWorkers == 0) resolve({pooled, perThermal, pooledCoreDist,
+                                          pooledSelfFit})
       })
     }
   })
@@ -448,7 +518,7 @@ const main = async () => {
   console.log(`Validating ${thermals.length} picked thermals from ${args.manifest}`)
   const t0 = Date.now()
 
-  const {pooled: stats, perThermal, pooledCoreDist} =
+  const {pooled: stats, perThermal, pooledCoreDist, pooledSelfFit} =
     await runWorkerPool(thermals)
 
   const dt = ((Date.now() - t0) / 1000).toFixed(1)
@@ -662,6 +732,24 @@ const main = async () => {
                 `  ${fmtD(r.pooledMean, 11)}  ${fmtD(r.pthMin)}` +
                 `  ${fmtD(r.pthP25)}  ${fmtD(r.pthMed)}` +
                 `  ${fmtD(r.pthP75)}  ${fmtD(r.pthMax)}`)
+  }
+
+  // ── Pass 3: self-fit RMS (diagnostic) ──
+  console.log('\n5. Self-fit RMS (diagnostic — NOT a ranking metric):')
+  console.log('   sqrt(mean(coreResid²)) per model. Measures internal coherence;')
+  console.log('   gameable by tiny core offset + W rescaling, so low ≠ better.')
+  console.log('   ' + 'model'.padEnd(14) +
+              '       n'.padStart(11) +
+              '   rmsRes'.padStart(10))
+  const sfRows = MODELS.map(m => {
+    const s = pooledSelfFit[m]
+    return {m, n: s.n, rms: s.n ? Math.sqrt(s.sumSq / s.n) : null}
+  })
+  sfRows.sort((a, b) => (a.rms ?? Infinity) - (b.rms ?? Infinity))
+  for (const r of sfRows) {
+    const rms = r.rms == null ? '--' : r.rms.toFixed(3)
+    console.log(`   ${r.m.padEnd(14)}  ${r.n.toString().padStart(8)}` +
+                `  ${rms.padStart(8)}`)
   }
 }
 

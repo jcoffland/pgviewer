@@ -1,4 +1,11 @@
-// Joint Wharington nonlinear LSQ per thermal segment.
+// Joint nonlinear LSQ thermal fit ("whar") per thermal segment.
+//
+// Despite the historical "Wharington" name we apply to the algorithm,
+// the actual lift profile used here is the simple radial Gaussian
+// W·exp(-ρ²/R²) — no sink-ring term, no second lobe. The full
+// Allerton-Wharington model has a Mexican-hat shape with a negative
+// sink ring around the column; we drop that because we have very
+// little pilot data in the sink-ring region to constrain it.
 //
 // Models the thermal as four smooth altitude profiles:
 //   x(h) = ax + bx·δ                   linear column path, x axis
@@ -28,8 +35,9 @@
 // linearization starts in the right neighborhood.
 //
 // Why this is different from the other models:
-//   - Uses lift VALUES as distance information (via Wharington), not just
-//     as weights for position averaging. A fix in low lift is interpreted
+//   - Uses lift VALUES as distance information (via the Gaussian lift
+//     profile), not just as weights for position averaging. A fix in
+//     low lift is interpreted
 //     as "pilot far from core" — the model can keep the column where the
 //     strong-lift evidence is, and explain the weak fix by distance.
 //   - Smoothness in W(h) means weak-lift episodes can't be misread as

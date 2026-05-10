@@ -1,5 +1,5 @@
 // Per-thermal core position by lift-gradient triangulation. Avoids the
-// Wharington model entirely for the position estimate: at each fix we
+// Gaussian lift profile entirely for the position estimate: at each fix we
 // fit a local plane to (px, py, netto) over a small window, giving a
 // 2D gradient g = (∂w/∂x, ∂w/∂y) that points uphill — toward the core
 // for any unimodal lift distribution. Each fix's gradient defines a
@@ -13,8 +13,9 @@
 // determine it. (xc, yc) comes from triangulation alone.
 //
 // W and R are then extracted from gradient magnitudes, not refit. For
-// the Wharington model |∇w| = (2ρ/R²)·w, so each fix where we have a
-// usable gradient and netto contributes an R² estimate via
+// the Gaussian lift profile W·exp(-ρ²/R²), |∇w| = (2ρ/R²)·w, so each
+// fix where we have a usable gradient and netto contributes an R²
+// estimate via
 // R² = 2·w·ρ/|∇w|. Median across the segment for robustness. W
 // follows from W_i = w_i · exp(ρ_i²/R²), median across fixes. Both
 // fall back to defaults when too few usable estimates exist.

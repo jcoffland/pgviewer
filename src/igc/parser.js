@@ -24,6 +24,8 @@ import {estimateCoreTik}   from './tikCore.js'
 import {estimateCoreATik}  from './atikCore.js'
 import {estimateCoreNaive} from './naiveCore.js'
 import {estimateCorePkfit} from './pkfitCore.js'
+import {estimateCoreParcel} from './parcelCore.js'
+import {estimateCoreParband} from './parbandCore.js'
 import {estimateCoreCol}   from './colCore.js'
 import {estimateCoreWhar}  from './wharCore.js'
 
@@ -90,23 +92,27 @@ export const trackFromParsed = (parsed, filename = null) => {
   // cosine/closure/vfit/binned/resampled wind estimators) is kept
   // around. Order is the cycle order in the UI; first is default.
   const ACTIVE_MODELS = [
-    {algo: 'whar',  wind: 'cosfit'},
-    {algo: 'atik',  wind: 'cosfit'},
-    {algo: 'agrad', wind: 'cosfit'},
-    {algo: 'pkfit', wind: 'cosfit'},
-    {algo: 'naive', wind: 'cosfit'},
+    {algo: 'whar',    wind: 'cosfit'},
+    {algo: 'atik',    wind: 'cosfit'},
+    {algo: 'agrad',   wind: 'cosfit'},
+    {algo: 'pkfit',   wind: 'cosfit'},
+    {algo: 'parcel',  wind: 'cosfit'},
+    {algo: 'parband', wind: 'cosfit'},
+    {algo: 'naive',   wind: 'cosfit'},
   ]
   const ALGO_RUN = {
-    ekf:   estimateCore,
-    lsq:   estimateCoreLSQ,
-    grad:  estimateCoreGrad,
-    agrad: estimateCoreAGrad,
-    tik:   estimateCoreTik,
-    atik:  estimateCoreATik,
-    col:   estimateCoreCol,
-    whar:  estimateCoreWhar,
-    naive: estimateCoreNaive,
-    pkfit: estimateCorePkfit,
+    ekf:     estimateCore,
+    lsq:     estimateCoreLSQ,
+    grad:    estimateCoreGrad,
+    agrad:   estimateCoreAGrad,
+    tik:     estimateCoreTik,
+    atik:    estimateCoreATik,
+    col:     estimateCoreCol,
+    whar:    estimateCoreWhar,
+    naive:   estimateCoreNaive,
+    pkfit:   estimateCorePkfit,
+    parcel:  estimateCoreParcel,
+    parband: estimateCoreParband,
   }
 
   // Wind: only estimate the algos actually referenced. Canonical
