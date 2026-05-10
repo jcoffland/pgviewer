@@ -8,11 +8,10 @@
 
 import {
   Appearance, ArcType, BoundingSphere, Cartesian2, Cartesian3, Color,
-  ColorGeometryInstanceAttribute, ComponentDatatype, Entity, Geometry,
-  GeometryAttribute, GeometryInstance, HeightReference, HorizontalOrigin,
-  LabelStyle, Material, PerInstanceColorAppearance, PolylineColorAppearance,
-  PolylineCollection, PolylineGeometry, Primitive, PrimitiveType, Transforms,
-  VerticalOrigin,
+  ComponentDatatype, Entity, Geometry, GeometryAttribute, GeometryInstance,
+  HeightReference, HorizontalOrigin, LabelStyle, Material,
+  PolylineColorAppearance, PolylineCollection, PolylineGeometry, Primitive,
+  PrimitiveType, Transforms, VerticalOrigin,
 } from 'cesium'
 import {
   Bounds, Scale, ZeroCenteredScale,
@@ -155,6 +154,287 @@ const buildTrackCollection = (flight, key, scale) => {
     }
   }
   return coll
+}
+
+
+// ---------- trail-mode track primitive --------------------------------
+//
+// A custom LINE_STRIP Primitive used when "Trail mode" is enabled.
+// Per-vertex attributes: position, color, time. The fragment shader
+// computes alpha from |time - currentTime| against a window with a
+// trapezoidal envelope (full opacity in the middle, linear fade at the
+// ends). Single uniform update per hover; no per-vertex CPU work.
+//
+// Time is stored as seconds relative to the track's first fix to keep
+// the values within Float32 precision.
+//
+// WebGL 2 / GLSL ES 3.00 (in/out, out_FragColor — same as the thermal
+// cylinder appearance).
+
+// nextDelta: world-space (x, y, z) offset to the next fix; identical to
+// (next.position − this.position). Float32 is plenty since segments are
+// O(10–100 m) at most. The shader projects both endpoints to clip space,
+// computes the screen-space direction, and offsets `side` perpendicular
+// to it by half the line width in pixels — yielding triangulated thick
+// lines that always render at a constant pixel width regardless of zoom.
+const TRAIL_VS = `
+in vec3 position3DHigh;
+in vec3 position3DLow;
+in vec3 nextDelta;
+in vec4 color;
+in float trailTime;
+in float side;
+in float batchId;
+
+out vec4 v_color;
+out float v_time;
+out float v_side;
+
+const float HALF_WIDTH_PX = 1.5;
+
+void main() {
+  vec4 p0   = czm_computePosition();
+  vec4 p1   = p0 + vec4(nextDelta, 0.0);   // delta in eye-relative world
+  vec4 cs0  = czm_modelViewProjectionRelativeToEye * p0;
+  vec4 cs1  = czm_modelViewProjectionRelativeToEye * p1;
+
+  vec2 vp   = czm_viewport.zw;             // viewport (width, height) px
+  vec2 ndc0 = cs0.xy / cs0.w;
+  vec2 ndc1 = cs1.xy / cs1.w;
+  vec2 dirPx = (ndc1 - ndc0) * 0.5 * vp;
+  float len  = length(dirPx);
+  vec2 dirN  = (len > 1e-6) ? (dirPx / len) : vec2(1.0, 0.0);
+  vec2 nrmPx = vec2(-dirN.y, dirN.x) * side * HALF_WIDTH_PX;
+  vec2 nrmNdc = nrmPx / vp * 2.0;
+  v_side = side;
+
+  cs0.xy += nrmNdc * cs0.w;
+
+  v_color = color;
+  v_time  = trailTime;
+  gl_Position = cs0;
+}
+`
+
+// trailEnabled: 0 → all fixes full-opacity (renderer doubles as the
+// non-trail track view). 1 → tent-window time fade.
+// AA: |v_side| interpolates from 0 (line center) to 1 (edge); fwidth
+// gives the screen-space derivative, so the edge fade is exactly 1 px
+// wide regardless of line thickness.
+const TRAIL_FS = `
+in vec4 v_color;
+in float v_time;
+in float v_side;
+
+uniform float currentTime;
+uniform float windowS;
+uniform float fadeFrac;
+uniform float trailEnabled;
+
+void main() {
+  float alpha = 1.0;
+  if (trailEnabled > 0.5) {
+    float dt = currentTime - v_time;
+    if (dt > windowS || dt < 0.0) discard;
+    float fadeStart = windowS * (1.0 - fadeFrac);
+    if (dt > fadeStart && fadeFrac > 0.0)
+      alpha = (windowS - dt) / max(windowS * fadeFrac, 1e-6);
+  }
+  float aa = fwidth(v_side);
+  alpha *= 1.0 - smoothstep(1.0 - aa, 1.0, abs(v_side));
+  out_FragColor = vec4(v_color.rgb, v_color.a * alpha);
+}
+`
+
+
+// Build a Primitive whose Material carries the trail uniforms. Cesium's
+// Material fabric system normally suffixes uniform names with a per-
+// material id (currentTime → currentTime_42) so multiple materials can
+// share one shader program. Our custom FS references the bare names, so
+// we override the internal `_uniforms` map after construction with
+// unsuffixed getter functions. Reads still go through `mat.uniforms.X`
+// for the host-side update path, but Cesium's draw-command uniform map
+// (which iterates `_uniforms`) will see the raw names.
+const buildTrailMaterial = () => {
+  const mat = new Material({
+    fabric: {
+      type: 'PgvTrailMaterial',
+      uniforms: {
+        currentTime:  0,
+        windowS:      60,
+        fadeFrac:     0.25,
+        trailEnabled: 0,
+      },
+      source: 'czm_material czm_getMaterial(czm_materialInput m) ' +
+              '{ return czm_getDefaultMaterial(m); }',
+    },
+    translucent: true,
+  })
+  const u = mat.uniforms
+  mat._uniforms = {
+    currentTime:  () => u.currentTime,
+    windowS:      () => u.windowS,
+    fadeFrac:     () => u.fadeFrac,
+    trailEnabled: () => u.trailEnabled,
+  }
+  return mat
+}
+
+
+const buildTrailAppearance = material => new Appearance({
+  material,
+  vertexShaderSource:   TRAIL_VS,
+  fragmentShaderSource: TRAIL_FS,
+  translucent:          true,
+  closed:               false,
+  renderState:          Appearance.getDefaultRenderState(true, false, undefined),
+})
+
+
+// Per fix, emit two vertices (side=-1 left, side=+1 right) carrying the
+// position, direction-to-next-fix, color, and time. Triangles connect
+// consecutive fix-pairs into ribbons. The vertex shader handles screen-
+// space expansion to a fixed pixel width.
+const buildTrailGeometry = (flight, key, scale) => {
+  const track = flight.track
+  const n     = track.lat.length
+  if (n < 2) {
+    // Degenerate single-fix case: still emit something sane.
+    return new Geometry({
+      attributes: {position: new GeometryAttribute({
+        componentDatatype: ComponentDatatype.DOUBLE,
+        componentsPerAttribute: 3, values: new Float64Array(3)})},
+      indices:        new Uint32Array(0),
+      primitiveType:  PrimitiveType.TRIANGLES,
+      boundingSphere: new BoundingSphere(),
+    })
+  }
+  const off = track.geoidOffset || 0
+  const t0  = track.t[0]
+
+  // Batch-convert lat/lon/ele to Cartesian world positions (1 call vs N).
+  const flat = new Array(n * 3)
+  for (let i = 0; i < n; i++) {
+    flat[i * 3    ] = track.lon[i] * 180 / Math.PI
+    flat[i * 3 + 1] = track.lat[i] * 180 / Math.PI
+    flat[i * 3 + 2] = track.ele[i] + off
+  }
+  const carts = Cartesian3.fromDegreesArrayHeights(flat)
+
+  // Per-fix color in [0, 1] floats.
+  const fixCol = new Float32Array(n * 4)
+  if (key == 'solid_color' || !scale) {
+    const c = Color.fromCssColorString(flight.color)
+    for (let i = 0; i < n; i++) {
+      fixCol[i * 4    ] = c.red
+      fixCol[i * 4 + 1] = c.green
+      fixCol[i * 4 + 2] = c.blue
+      fixCol[i * 4 + 3] = c.alpha
+    }
+  } else {
+    for (let i = 0; i < n; i++) {
+      const segIdx = i < n - 1 ? i : n - 2
+      const v   = segmentValue(track, key, segIdx)
+      const di  = scale.discretize(v, N_BUCKETS)
+      const c   = scale.gradient(di / (N_BUCKETS - 1))
+      fixCol[i * 4    ] = c[0]
+      fixCol[i * 4 + 1] = c[1]
+      fixCol[i * 4 + 2] = c[2]
+      fixCol[i * 4 + 3] = c[3]
+    }
+  }
+
+  // 2 vertices per fix: (left, right). Total 2n vertices.
+  const V = 2 * n
+  const pos  = new Float64Array(V * 3)
+  const nxt  = new Float32Array(V * 3)
+  const col  = new Float32Array(V * 4)
+  const tim  = new Float32Array(V)
+  const sde  = new Float32Array(V)
+
+  for (let i = 0; i < n; i++) {
+    const c   = carts[i]
+    const j   = i < n - 1 ? i + 1 : i - 1     // last fix borrows prev dir
+    const cn  = carts[j]
+    const dx  = (i < n - 1 ? +1 : -1) * (cn.x - c.x)
+    const dy  = (i < n - 1 ? +1 : -1) * (cn.y - c.y)
+    const dz  = (i < n - 1 ? +1 : -1) * (cn.z - c.z)
+    const t   = track.t[i] - t0
+    for (let k = 0; k < 2; k++) {
+      const v = i * 2 + k
+      pos[v * 3    ] = c.x; pos[v * 3 + 1] = c.y; pos[v * 3 + 2] = c.z
+      nxt[v * 3    ] = dx;  nxt[v * 3 + 1] = dy;  nxt[v * 3 + 2] = dz
+      col[v * 4    ] = fixCol[i * 4    ]
+      col[v * 4 + 1] = fixCol[i * 4 + 1]
+      col[v * 4 + 2] = fixCol[i * 4 + 2]
+      col[v * 4 + 3] = fixCol[i * 4 + 3]
+      tim[v] = t
+      sde[v] = k == 0 ? -1 : 1
+    }
+  }
+
+  // 2 triangles per consecutive fix pair: (a, b, c) and (b, d, c)
+  // where a = left[i], b = right[i], c = left[i+1], d = right[i+1]
+  const idx = new Uint32Array(6 * (n - 1))
+  let ii = 0
+  for (let i = 0; i < n - 1; i++) {
+    const a = i * 2,  b = a + 1
+    const c = a + 2,  d = c + 1
+    idx[ii++] = a; idx[ii++] = b; idx[ii++] = c
+    idx[ii++] = b; idx[ii++] = d; idx[ii++] = c
+  }
+
+  return new Geometry({
+    attributes: {
+      position: new GeometryAttribute({
+        componentDatatype:      ComponentDatatype.DOUBLE,
+        componentsPerAttribute: 3,
+        values:                 pos,
+      }),
+      nextDelta: new GeometryAttribute({
+        componentDatatype:      ComponentDatatype.FLOAT,
+        componentsPerAttribute: 3,
+        values:                 nxt,
+      }),
+      color: new GeometryAttribute({
+        componentDatatype:      ComponentDatatype.FLOAT,
+        componentsPerAttribute: 4,
+        values:                 col,
+      }),
+      trailTime: new GeometryAttribute({
+        componentDatatype:      ComponentDatatype.FLOAT,
+        componentsPerAttribute: 1,
+        values:                 tim,
+      }),
+      side: new GeometryAttribute({
+        componentDatatype:      ComponentDatatype.FLOAT,
+        componentsPerAttribute: 1,
+        values:                 sde,
+      }),
+    },
+    indices:        idx,
+    primitiveType:  PrimitiveType.TRIANGLES,
+    boundingSphere: BoundingSphere.fromVertices(pos),
+  })
+}
+
+
+// Build the Primitive. The returned object exposes its material so the
+// caller can update currentTime / windowS / fadeFrac as the user hovers.
+const buildTrailPrimitive = (flight, key, scale) => {
+  const track = flight.track
+  const t0    = track.t[0]
+  const geom  = buildTrailGeometry(flight, key, scale)
+  const material   = buildTrailMaterial()
+  const appearance = buildTrailAppearance(material)
+  const prim = new Primitive({
+    geometryInstances: new GeometryInstance({geometry: geom}),
+    appearance,
+    asynchronous: false,
+  })
+  prim._pgvTrailMaterial = material
+  prim._pgvTrailT0       = t0
+  return prim
 }
 
 
@@ -983,10 +1263,14 @@ const PRIMITIVE_BUILDERS = {
 
 
 export class FlightLayer {
-  constructor(flight, scales, coloringKey) {
+  constructor(flight, scales, coloringKey, trailOpts = null) {
     this.flight = flight
     this.scales = scales
     this.coloringKey = coloringKey
+    // trailOpts = {windowS, fadeFrac} when trail mode is on, null when
+    // off. Either way the underlying primitive is the same custom
+    // GLSL ribbon — we only flip the trailEnabled uniform.
+    this.trailOpts = trailOpts
     this.viewer = null
     // Per-kind selected index. -1 means nothing selected for that kind.
     // Updated via setSelected({thermal, glide, dive, routeLeg, waypoint}).
@@ -999,9 +1283,7 @@ export class FlightLayer {
     this.glideByIndex   = []
     this.diveByIndex    = []
 
-    this.trackColl = coloringKey == 'hidden'
-      ? new PolylineCollection()
-      : buildTrackCollection(flight, coloringKey, scales[coloringKey])
+    this.trackColl = this._buildTrackPrimitive()
 
     // null entries are built on first visibility request.
     this.entityGroups = {
@@ -1039,13 +1321,64 @@ export class FlightLayer {
 
   // Rebuild only the track collection in place. Cheap because it's
   // a single primitive replacement, not thousands of entity ops.
-  rebuildTrack(viewer, coloringKey) {
+  // trailOpts: omit (undefined) to leave the current trail mode
+  // unchanged, pass an object {windowS, fadeFrac} to enter trail mode,
+  // or pass null to exit trail mode.
+  rebuildTrack(viewer, coloringKey, trailOpts) {
     this.coloringKey = coloringKey
+    if (trailOpts !== undefined) this.trailOpts = trailOpts
     if (this.viewer) viewer.scene.primitives.remove(this.trackColl)
-    this.trackColl = coloringKey == 'hidden'
-      ? new PolylineCollection()
-      : buildTrackCollection(this.flight, coloringKey, this.scales[coloringKey])
+    this.trackColl = this._buildTrackPrimitive()
     if (this.viewer) viewer.scene.primitives.add(this.trackColl)
+  }
+
+
+  // Single rendering path for visible tracks: the custom GLSL ribbon
+  // primitive. Trail mode is just a uniform on the same primitive, so
+  // toggling it never rebuilds geometry.
+  _buildTrackPrimitive() {
+    const key   = this.coloringKey
+    const scale = this.scales[key]
+    if (key == 'hidden') return new PolylineCollection()
+    const prim = buildTrailPrimitive(this.flight, key, scale)
+    const u    = prim._pgvTrailMaterial.uniforms
+    if (this.trailOpts) {
+      u.windowS      = this.trailOpts.windowS
+      u.fadeFrac     = this.trailOpts.fadeFrac
+      u.trailEnabled = 1
+    } else {
+      u.trailEnabled = 0
+    }
+    return prim
+  }
+
+
+  // Update the trail's currentTime uniform. tWall is an absolute UNIX
+  // seconds timestamp (matching track.t). No-op outside trail mode.
+  setTrailTime(tWall) {
+    const prim = this.trackColl
+    if (!prim || !prim._pgvTrailMaterial) return
+    prim._pgvTrailMaterial.uniforms.currentTime = tWall - prim._pgvTrailT0
+  }
+
+
+  // Push windowS / fadeFrac / on-off changes without rebuilding geometry.
+  setTrailParams({windowS, fadeFrac, enabled}) {
+    if (enabled != null) {
+      this.trailOpts = enabled
+        ? (this.trailOpts || {windowS: 60, fadeFrac: 0.25})
+        : null
+    }
+    if (this.trailOpts) {
+      if (windowS  != null) this.trailOpts.windowS  = windowS
+      if (fadeFrac != null) this.trailOpts.fadeFrac = fadeFrac
+    }
+    const prim = this.trackColl
+    if (!prim || !prim._pgvTrailMaterial) return
+    const u = prim._pgvTrailMaterial.uniforms
+    if (enabled  != null) u.trailEnabled = enabled ? 1 : 0
+    if (windowS  != null) u.windowS      = windowS
+    if (fadeFrac != null) u.fadeFrac     = fadeFrac
   }
 
 

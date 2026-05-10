@@ -91,6 +91,9 @@ export default {
     selectedId:        {default: null},
     primaryColoring:   {type: String, default: 'climb'},
     coloringScope:     {type: String, default: 'selected'},
+    trailMode:         {type: Boolean, default: false},
+    trailWindowS:      {type: Number, default: 60},
+    showDot:           {type: Boolean, default: true},
     showShadow:        Boolean,
     showOnlySelected:  Boolean,
     showOnlyCores:     Boolean,
@@ -202,6 +205,9 @@ export default {
     selectedId:        'syncFlights',
     primaryColoring:   'syncFlights',
     coloringScope:     'syncFlights',
+    trailMode:         'syncTrailParams',
+    trailWindowS:      'syncTrailParams',
+    showDot:           'syncHover',
     showShadow:        'syncVisibility',
     showOnlySelected:  'syncVisibility',
     showOnlyCores:     'syncVisibility',
@@ -279,11 +285,15 @@ export default {
       const rebuildAll = removedAny || addedAny
       const added      = []
 
+      const wantTrail = this.trailMode
+        ? {windowS: this.trailWindowS, fadeFrac: 0.25}
+        : null
+
       for (const f of this.flights) {
         const wantKey = this.coloringFor(f)
         let layer = this.layers.get(f.id)
         if (!layer) {
-          layer = new FlightLayer(f, scales, wantKey)
+          layer = new FlightLayer(f, scales, wantKey, wantTrail)
           this.layers.set(f.id, layer)
           layer.attach(this.viewer)
           added.push(layer)
@@ -320,6 +330,20 @@ export default {
       this._prevSelected       = this.selectedId
       this._prevColoring       = this.primaryColoring
       this._prevColoringScope  = this.coloringScope
+    },
+
+
+    // Trail-mode flag, window, or fade changed. No geometry rebuild —
+    // these flow into the GLSL ribbon's uniforms directly. After the
+    // params are pushed, syncHover propagates the current cursor time
+    // (so freshly enabling the trail snaps to the right moment).
+    syncTrailParams() {
+      for (const layer of this.layers.values())
+        layer.setTrailParams({
+          enabled: this.trailMode,
+          windowS: this.trailWindowS,
+        })
+      this.syncHover()
     },
 
 
@@ -1063,6 +1087,8 @@ export default {
     // Update the persistent hover decoration without destroying entities.
     // One dot per loaded flight is kept around and toggled via .show.
     // Mutating properties in place avoids creation/destruction flicker.
+    // Also pushes the current wall-clock time into each trail-mode layer
+    // so the GLSL fade tracks the hover cursor.
     syncHover() {
       if (!this.viewer) return
       const visit = new Set()
@@ -1070,6 +1096,10 @@ export default {
       if (this.hoverTime != null && this.flights.length) {
         for (const f of this.flights) {
           const t  = (this.hoverTime + f.track.dayOffset) | 0
+          // Always push the trail time — even if the cursor is outside this
+          // pilot's track, the shader will discard everything correctly.
+          const layer = this.layers.get(f.id)
+          if (layer) layer.setTrailTime(t)
           const tt = f.track.t
           if (t < tt[0] || tt[tt.length - 1] < t) continue
           const c = f.track.coordAt(new Date(t * 1000))
@@ -1083,22 +1113,21 @@ export default {
               point: {
                 pixelSize:    10,
                 color:        Color.fromCssColorString(f.color),
-                outlineColor: Color.WHITE,
-                outlineWidth: 1,
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
             })
             this.hoverDots.set(f.id, dot)
           }
           dot.position = pos
-          dot.show     = true
+          dot.show     = this.showDot
           visit.add(f.id)
         }
       }
 
-      // Hide dots whose flight wasn't visited this frame.
+      // Hide dots whose flight wasn't visited this frame, or globally if
+      // the showDot toggle is off.
       for (const [id, dot] of this.hoverDots)
-        if (!visit.has(id)) dot.show = false
+        if (!visit.has(id) || !this.showDot) dot.show = false
     },
   },
 }

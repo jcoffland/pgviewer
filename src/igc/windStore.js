@@ -11,10 +11,17 @@
 //
 // getWind(time, alt) returns the weighted mean over all stored
 // measurements within TIME_RANGE seconds and ALT_RANGE meters, with
-// per-measurement weight = q · (a · t) where:
+// per-measurement weight = q · a · t where:
 //   q = quality                         (0..1, scaled at 100/5)
-//   a = (2/(altdiff² + 1)) - 1          (1 at altdiff=0, → 0 at altdiff=1)
-//   t = K(1 - tdiff) / (tdiff² + K)     (sharply peaked at tdiff=0)
+//   a = K_ALT(1-adiff) / (adiff² + K_ALT)
+//   t = K(1 - tdiff) / (tdiff² + K)
+//
+// Both spatial and temporal kernels share the same shape function;
+// K and K_ALT control how sharply each peaks at the query point.
+// Smaller K → tighter peak. The original XCSoar formula used a fixed
+// quadratic falloff for altitude (`2/(adiff²+1) - 1`) with half-max at
+// 577m — far broader than the time kernel and ignoring real altitude
+// shear within a thermal. Our K_ALT formulation gives parallel control.
 //
 // XCSoar's manual-override (quality==6) branch is dropped — we have
 // no manual wind input. XCSoar's `time < m.t` causality check is
@@ -22,12 +29,23 @@
 // the future is just as informative as one in the past.
 //
 // We shorten TIME_RANGE from XCSoar's 1 hour to 5 minutes so the hard
-// cutoff matches "we don't know the wind anymore" intuition. The
-// time-weight curve shape is preserved (k=0.0025 in normalized time).
+// cutoff matches "we don't know the wind anymore" intuition.
 
 const TIME_RANGE  = 300                   // s, hard age cutoff
 const ALT_RANGE   = 1000                  // m, hard altitude cutoff
-const K           = 0.0025                // time-weighting shape constant
+// K (time) and K_ALT (altitude) shape the smoothing kernels. Smaller
+// values → tighter peak, less neighbor averaging. Larger → broader,
+// more weight to distant fits.
+//   K=0.05  → time half-max  ≈ 54 s
+//   K_ALT=0.025 → alt  half-max ≈ 135 m
+// Tuned via scripts/wind-validate.mjs (cf. research/wind-validation-
+// findings.md). At these values per-pilot wind precision is ~22°
+// angular σ for cosfit, with thermal-prediction quality unchanged
+// vs broader/tighter alternatives. Reasonable balance between noise
+// reduction and preserving real time-varying wind shifts in long
+// flights. XCSoar's original K=0.0025 was much tighter (14s half-max).
+const K           = 0.05
+const K_ALT       = 0.025
 const REL_QUALITY = 100
 const REL_ALT     = 100
 const REL_TIME    = 200
@@ -53,8 +71,8 @@ export class WindStore {
       if (1 <= adiff) continue
 
       const qq = Math.min(5, m.quality) * REL_QUALITY / 5
-      const aa = ((2 / (adiff * adiff + 1)) - 1) * REL_ALT
-      const tt = K * (1 - tdiff) / (tdiff * tdiff + K) * REL_TIME
+      const aa = K_ALT * (1 - adiff) / (adiff * adiff + K_ALT) * REL_ALT
+      const tt = K     * (1 - tdiff) / (tdiff * tdiff + K)     * REL_TIME
       const w  = qq * aa * tt
       if (w <= 0) continue
       sumWx += m.wx * w

@@ -10,6 +10,7 @@ import {COLORINGS}    from './igc/colorings.js'
 import {pack, unpack} from './share/bundle.js'
 import {uploadBlob, fetchById} from './share/backend.js'
 import * as igcStore   from './util/igcStore.js'
+import {sha256Hex}     from './util/hash.js'
 import {LANGUAGES, setLang}    from './i18n/index.js'
 import {Maximize, Minimize, Crosshair, Settings, Info}
   from 'lucide-vue-next'
@@ -77,8 +78,11 @@ export default {
       mode2D:            false,
       flightSort:        'start',
       selectedFlightId:  null,
-      primaryColoring:   'climb',
-      coloringScope:     'selected',
+      primaryColoring:   this.loadStr ('pg-viewer-primary-coloring', 'climb'),
+      coloringScope:     this.loadStr ('pg-viewer-coloring-scope',   'selected'),
+      trailMode:         this.loadBool('pg-viewer-trail-mode',       false),
+      trailWindowS:      this.loadNum ('pg-viewer-trail-window',     60),
+      showDot:           this.loadBool('pg-viewer-show-dot',         true),
       colorings:         COLORINGS,
       activeBottomTab:   'altitude',
       // Selected item index per layer kind; rows in the corresponding
@@ -188,6 +192,11 @@ export default {
       try {localStorage.setItem('pg-viewer-thermal-model', v)} catch (e) {}
       this.applyThermalModel()
     },
+    primaryColoring(v) {this.saveStr ('pg-viewer-primary-coloring', v)},
+    coloringScope  (v) {this.saveStr ('pg-viewer-coloring-scope',   v)},
+    trailMode      (v) {this.saveBool('pg-viewer-trail-mode',       v)},
+    trailWindowS   (v) {this.saveNum ('pg-viewer-trail-window',     v)},
+    showDot        (v) {this.saveBool('pg-viewer-show-dot',         v)},
   },
 
   methods: {
@@ -204,6 +213,30 @@ export default {
     saveMapPick(key, v) {
       try {localStorage.setItem(key, v)} catch (e) {}
     },
+
+    // Generic localStorage load/save helpers. All swallow exceptions so
+    // a private-mode browser or a quota-exceeded condition silently
+    // falls back to the default value rather than breaking the page.
+    loadStr(key, fallback) {
+      try {const v = localStorage.getItem(key); if (v != null) return v} catch (e) {}
+      return fallback
+    },
+    saveStr(key, v) {try {localStorage.setItem(key, v)} catch (e) {}},
+
+    loadNum(key, fallback) {
+      try {const v = localStorage.getItem(key)
+           if (v != null) {const n = parseFloat(v); if (!Number.isNaN(n)) return n}}
+      catch (e) {}
+      return fallback
+    },
+    saveNum(key, v) {try {localStorage.setItem(key, String(v))} catch (e) {}},
+
+    loadBool(key, fallback) {
+      try {const v = localStorage.getItem(key); if (v != null) return v == '1'}
+      catch (e) {}
+      return fallback
+    },
+    saveBool(key, v) {try {localStorage.setItem(key, v ? '1' : '0')} catch (e) {}},
 
     // Re-alias each flight's canonical core* fields to the variant
     // matching the current thermalModel setting, then ask the 3D
@@ -233,29 +266,29 @@ export default {
 
     async addFiles(files) {
       this.parseErrors = []
-      // Skip files whose name matches one we've already loaded (or is a
-      // duplicate within this same batch).
-      const known = new Set(this.flights.map(f => f.track.filename))
-      const incoming = []
-      for (const file of files) {
-        if (known.has(file.name)) continue
-        known.add(file.name)
-        incoming.push(file)
-      }
-      if (!incoming.length) return
-
       this.loadingFiles = true
       try {
+        // Read text + hash every incoming file. Hashing is sub-ms via
+        // SubtleCrypto SHA-256, so doing it eagerly is cheap. Dedup by
+        // content hash, not filename — two different files that share a
+        // name are both kept; the same file dropped twice is skipped.
+        const known = new Set(this.flights.map(f => f.contentHash).filter(Boolean))
+        const items = []
+        for (const file of files) {
+          const text = await file.text()
+          const hash = await sha256Hex(text)
+          if (known.has(hash)) continue
+          known.add(hash)
+          items.push({name: file.name, text, hash})
+        }
+        if (!items.length) return
+
         const baseId = this.nextId()
         const baseIx = this.flights.length
-        // Read texts up front so we can persist (name, text) pairs for
-        // any flights that successfully parse below.
-        const items = await Promise.all(incoming.map(async f => ({
-          name: f.name, text: await f.text(),
-        })))
         const results = await Promise.all(items.map(async (item, k) => {
           try {
-            return await this.makeFlight(item.name, item.text, baseId + k, baseIx + k)
+            return await this.makeFlight(
+              item.name, item.text, item.hash, baseId + k, baseIx + k)
           } catch (e) {
             this.parseErrors.push({name: item.name, msg: e.message})
             return null
@@ -283,9 +316,11 @@ export default {
     // in the resulting array, used for color cycling. Parsing, analysis,
     // and scoring all run in a Web Worker; the flight is returned with
     // every field already populated.
-    async makeFlight(name, text, id, index) {
+    async makeFlight(name, text, hash, id, index) {
       const {track, avgSpeeds, score, takeoff} = await loadInWorker(name, text)
-      return this.assembleFlight(track, avgSpeeds, score, takeoff, id, index)
+      const f = this.assembleFlight(track, avgSpeeds, score, takeoff, id, index)
+      f.contentHash = hash
+      return f
     },
 
     // Build a flight object from already-analyzed parts (e.g. delivered
@@ -295,7 +330,8 @@ export default {
       // markRaw: typed arrays should not be deep-proxied by Vue;
       // reactivity is at the flights-array level via immutable replacement.
       return markRaw({id, track, color, hidden: false, avgSpeeds,
-                      terrainHeights: null, score, takeoff})
+                      terrainHeights: null, score, takeoff,
+                      contentHash: null})
     },
 
     removeFlight(id) {
@@ -311,7 +347,8 @@ export default {
         this.selectedFlightId = next ? next.id : null
       }
       this.clearShareHash()
-      if (removed) igcStore.remove(removed.track.filename).catch(() => {})
+      if (removed?.contentHash)
+        igcStore.remove(removed.contentHash).catch(() => {})
     },
 
     clearFlights() {
@@ -335,7 +372,8 @@ export default {
         const baseIx = this.flights.length
         const results = await Promise.all(stored.map(async (item, k) => {
           try {
-            return await this.makeFlight(item.name, item.text, baseId + k, baseIx + k)
+            return await this.makeFlight(
+              item.name, item.text, item.hash, baseId + k, baseIx + k)
           } catch (e) {
             this.parseErrors.push({name: item.name, msg: e.message})
             return null
@@ -650,12 +688,16 @@ export default {
       try {
         const blob    = await fetchById(id)
         const flights = await unpack(blob)
-        const known   = new Set(this.flights.map(f => f.track.filename))
+        // Dedup by content hash. v1 bundles ship plainTrack rather than
+        // text; hash the JSON of plainTrack as a stand-in for content.
+        const known    = new Set(this.flights.map(f => f.contentHash).filter(Boolean))
         const incoming = []
         for (const f of flights) {
-          if (known.has(f.name)) continue
-          known.add(f.name)
-          incoming.push(f)
+          const src = f.text || JSON.stringify(f.plainTrack || {})
+          const hash = await sha256Hex(src)
+          if (known.has(hash)) continue
+          known.add(hash)
+          incoming.push({...f, _hash: hash})
         }
         const baseId = this.nextId()
         const baseIx = this.flights.length
@@ -664,12 +706,15 @@ export default {
             // v1 bundle: analysis already shipped, no worker round-trip.
             if (f.plainTrack) {
               const track = Track.fromPlain(f.plainTrack)
-              return this.assembleFlight(
+              const fl = this.assembleFlight(
                 track, f.avgSpeeds, f.score, f.takeoff || null,
                 baseId + k, baseIx + k)
+              fl.contentHash = f._hash
+              return fl
             }
             // Legacy bundle: raw IGC text → run the worker pipeline.
-            return await this.makeFlight(f.name, f.text, baseId + k, baseIx + k)
+            return await this.makeFlight(
+              f.name, f.text, f._hash, baseId + k, baseIx + k)
           } catch (e) {
             this.parseErrors.push({name: f.name, msg: e.message})
             return null
@@ -716,6 +761,9 @@ export default {
         :selected-id='selectedFlightId',
         :primary-coloring='primaryColoring',
         :coloring-scope='coloringScope',
+        :trail-mode='trailMode',
+        :trail-window-s='trailWindowS',
+        :show-dot='showDot',
         :show-shadow='showShadow',
         :show-only-selected='showOnlySelected',
         :show-only-cores='showOnlyCores',
@@ -846,6 +894,16 @@ export default {
             input(type='checkbox', v-model='showOnlyCores')
             span.lbl {{ $t('Show only cores') }}
             kbd.key T
+          label.option(:title='"Show the per-pilot dot at the hover-time position"')
+            input(type='checkbox', v-model='showDot')
+            span.lbl {{ $t('Show pilot dot') }}
+          label.option(:title='"Render only the part of each track within ±window seconds of the hover time, fading at the ends"')
+            input(type='checkbox', v-model='trailMode')
+            span.lbl {{ $t('Trail mode') }}
+        .trail-row(v-if='trailMode', :title='"Half-width of the visible trail in seconds"')
+          span.lbl {{ $t('Trail window') }}
+          input(type='range', min='5', max='300', step='5', v-model.number='trailWindowS')
+          span.val {{ trailWindowS }}s
 
       section
         h3 {{ $t('Thermal model') }}
@@ -1074,6 +1132,26 @@ export default {
         display flex
         align-items center
         gap 6px
+
+      .trail-row
+        display flex
+        align-items center
+        gap 6px
+        margin-top 6px
+
+        .lbl
+          flex 0 0 auto
+          font-size 13px
+
+        input[type=range]
+          flex 1
+
+        .val
+          flex 0 0 auto
+          font-size 12px
+          color #aaa
+          min-width 36px
+          text-align right
 
     .about-modal
       max-width 520px

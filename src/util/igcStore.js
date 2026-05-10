@@ -1,14 +1,20 @@
 // IndexedDB-backed store for loaded IGC files. Each entry is
-// {name, text}; name is the primary key. Used so a page reload (no
-// share-hash present) auto-restores whatever IGCs the user had open.
+// {name, text, hash}; the SHA-256 hex hash is the primary key so two
+// different-content files that happen to share a filename can both be
+// restored after a page reload. Used to auto-restore whatever IGCs
+// the user had open across reloads (no share-hash present).
 //
 // IndexedDB instead of localStorage so the per-origin quota is many
 // hundreds of MB rather than ~5 MB — IGC files run 100–500 KB each
 // and a working set of dozens of flights is normal.
+//
+// DB_VERSION 2 dropped the v1 store (which used `name` as keyPath).
+// On upgrade we delete and recreate the object store; previously-
+// stored flights from v1 are lost and the user re-loads them.
 
 const DB_NAME    = 'pg-viewer'
 const STORE      = 'igcs'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 
 const openDb = () => new Promise((resolve, reject) => {
@@ -17,8 +23,8 @@ const openDb = () => new Promise((resolve, reject) => {
   const req = indexedDB.open(DB_NAME, DB_VERSION)
   req.onupgradeneeded = () => {
     const db = req.result
-    if (!db.objectStoreNames.contains(STORE))
-      db.createObjectStore(STORE, {keyPath: 'name'})
+    if (db.objectStoreNames.contains(STORE)) db.deleteObjectStore(STORE)
+    db.createObjectStore(STORE, {keyPath: 'hash'})
   }
   req.onsuccess = () => resolve(req.result)
   req.onerror   = () => reject(req.error)
@@ -61,11 +67,13 @@ const txRead = async fn => {
 }
 
 
+// items: [{name, text, hash}]. hash is the primary key.
 export const add    = items => tx('readwrite', s => {
   for (const it of items) s.put(it)
 })
 
-export const remove = name  => tx('readwrite', s => {s.delete(name)})
+// Remove by primary key (hex SHA-256 hash).
+export const remove = hash  => tx('readwrite', s => {s.delete(hash)})
 
 export const clear  = ()    => tx('readwrite', s => {s.clear()})
 

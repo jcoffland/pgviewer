@@ -34,6 +34,10 @@ import {WindStore}                    from './windStore.js'
 // Order matters: first entry is canonical (consumed by core fits).
 const WIND_ALGOS_ALL = ['cosfit', 'cosine', 'closure', 'mean',
                         'vfit', 'binned', 'resampled']
+// Primitive algos run their own circle-fit + Hampel + WindStore pipeline.
+// Derived algos (like 'remean') are computed by combining the per-fix
+// outputs of one or more primitives — they don't have a runEstimator.
+const PRIMITIVE_ALGOS = new Set(WIND_ALGOS_ALL)
 const R_EARTH        = 6371000
 const HAMPEL_HALF    = 4
 const HAMPEL_K       = 3
@@ -42,9 +46,15 @@ const HAMPEL_MAD_MIN = 0.1
 
 
 // Build wind estimates for the named algorithms. Defaults to all
-// seven; pass a subset to skip work. The first entry of `algos` is
-// canonical (aliased to track.windX/Y/...) and is what core fits
-// consume.
+// primitive algos; pass a subset to skip work. The first entry of
+// `algos` is canonical (aliased to track.windX/Y/...) and is what
+// core fits consume.
+//
+// Derived algos like 'remean' combine the per-fix outputs of one or
+// more primitives. We auto-include any required primitives during
+// computation, then drop them from the final track.windModels if the
+// caller didn't ask for them — track.windModels matches `algos` in
+// both content and order.
 export const estimateWind = (track, algos = WIND_ALGOS_ALL) => {
   const n = track.lat.length
   track.windModels = []
@@ -57,6 +67,15 @@ export const estimateWind = (track, algos = WIND_ALGOS_ALL) => {
     return
   }
 
+  // Resolve which primitive algos we actually need to run.
+  const needed = new Set()
+  for (const a of algos) {
+    if (PRIMITIVE_ALGOS.has(a)) {needed.add(a); continue}
+    if (a == 'remean') {needed.add('resampled'); needed.add('mean'); continue}
+    if (a == 'allavg') {for (const p of WIND_ALGOS_ALL) needed.add(p); continue}
+    throw new Error(`unknown wind algo: ${a}`)
+  }
+
   const lat0    = track.lat[n >> 1]
   const cosLat0 = Math.cos(lat0)
 
@@ -65,7 +84,7 @@ export const estimateWind = (track, algos = WIND_ALGOS_ALL) => {
   const trackHd = new Float64Array(n)
   computeGroundVelocity(track, cosLat0, gx, gy, trackHd)
 
-  for (const algo of algos) {
+  for (const algo of needed) {
     const fits = []
     for (const [a, b] of track.thermals)
       for (const f of runEstimator(algo, a, b, track, cosLat0, gx, gy, trackHd))
@@ -90,7 +109,73 @@ export const estimateWind = (track, algos = WIND_ALGOS_ALL) => {
     track.windModels.push({name: algo, windX, windY, windVar, airSpeed})
   }
 
-  // Canonical: cosfit (first entry).
+  // Derived: remean = pointwise average of resampled and mean per-fix
+  // wind vectors, falling back to whichever is finite when only one
+  // has coverage at a given fix.
+  if (algos.includes('remean')) {
+    const r = track.windModels.find(w => w.name == 'resampled')
+    const m = track.windModels.find(w => w.name == 'mean')
+    const windX    = new Float32Array(n).fill(NaN)
+    const windY    = new Float32Array(n).fill(NaN)
+    const windVar  = new Float32Array(n).fill(NaN)
+    const airSpeed = new Float32Array(n).fill(NaN)
+    for (let i = 0; i < n; i++) {
+      const rx = r.windX[i], ry = r.windY[i]
+      const mx = m.windX[i], my = m.windY[i]
+      const haveR = Number.isFinite(rx)
+      const haveM = Number.isFinite(mx)
+      let wx, wy
+      if      (haveR && haveM) {wx = (rx + mx) * 0.5; wy = (ry + my) * 0.5}
+      else if (haveR)          {wx = rx; wy = ry}
+      else if (haveM)          {wx = mx; wy = my}
+      else continue
+      windX[i]    = wx
+      windY[i]    = wy
+      windVar[i]  = 0
+      airSpeed[i] = Math.hypot(gx[i] - wx, gy[i] - wy)
+    }
+    track.windModels.push({name: 'remean', windX, windY, windVar, airSpeed})
+  }
+
+  // Derived: allavg = pointwise mean of every available primitive.
+  // For each fix, average the finite wind vectors across all primitives;
+  // a fix with zero finite primitives stays NaN (no coverage).
+  if (algos.includes('allavg')) {
+    const prims = WIND_ALGOS_ALL.map(name =>
+      track.windModels.find(w => w.name == name)).filter(Boolean)
+    const windX    = new Float32Array(n).fill(NaN)
+    const windY    = new Float32Array(n).fill(NaN)
+    const windVar  = new Float32Array(n).fill(NaN)
+    const airSpeed = new Float32Array(n).fill(NaN)
+    for (let i = 0; i < n; i++) {
+      let sx = 0, sy = 0, k = 0
+      for (const p of prims) {
+        const px = p.windX[i]
+        if (!Number.isFinite(px)) continue
+        sx += px
+        sy += p.windY[i]
+        k++
+      }
+      if (!k) continue
+      const wx = sx / k, wy = sy / k
+      windX[i]    = wx
+      windY[i]    = wy
+      windVar[i]  = 0
+      airSpeed[i] = Math.hypot(gx[i] - wx, gy[i] - wy)
+    }
+    track.windModels.push({name: 'allavg', windX, windY, windVar, airSpeed})
+  }
+
+  // Reorder to match `algos`, dropping any auto-included primitives
+  // the caller didn't ask for.
+  const ordered = []
+  for (const name of algos) {
+    const w = track.windModels.find(x => x.name == name)
+    if (w) ordered.push(w)
+  }
+  track.windModels = ordered
+
+  // Canonical: first entry of `algos`.
   const canon = track.windModels[0]
   track.windX    = canon.windX
   track.windY    = canon.windY

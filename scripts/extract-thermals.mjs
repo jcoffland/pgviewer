@@ -43,6 +43,22 @@ const MIDPOINT_TOL_S   = 120        // |midpoint_A - midpoint_B| ≤ this
 const MIN_PILOTS       = 3
 const MIN_DURATION_S   = 180        // shared-thermal total span
 const SNIPPET_BUFFER_S = 30
+const ROLL_S           = 15         // sub-thermal climb-rate window
+const SUB_MIN_DUR_S    = 60         // sub-thermal minimum duration
+const SUB_MIN_GAIN_M   = 50         // sub-thermal minimum altitude gain
+const SUB_MIN_ROT_RAD  = 2 * Math.PI // sub-thermal needs ≥ one full turn
+                                     // of *signed* (monotone-direction)
+                                     // heading rotation. Filters out
+                                     // landings, retrieves on roads,
+                                     // walking, and ridge soaring —
+                                     // none of which complete a full
+                                     // single-direction circle while
+                                     // also climbing 50m in 60s.
+const PROX_RADIUS_M    = 500        // include any pilot whose track passes
+                                    // within this many meters of the cluster
+                                    // centroid during the cluster window
+const PROX_MIN_DUR_S   = 30         // minimum in-proximity duration to keep
+                                    // a pilot's snippet
 const N_WORKERS        = Math.min(32, os.cpus().length)
 const DEFAULT_COUNT    = 80
 const DEFAULT_ROOTS    = ['igc/pwca', 'igc/civl']
@@ -57,13 +73,100 @@ if (!isMainThread) {
   const {Coord}    = await import('../src/igc/coord.js')
   const IGCParser  = (await import('igc-parser')).default
 
+  // Split a Track._analyse-detected thermal segment [a, b] into one or
+  // more sub-thermals. Track._analyse uses condense(60) which fuses any
+  // two thermal runs separated by ≤ 60s, so a pilot doing two distinct
+  // climbs with a brief glide between gets one merged segment. We split
+  // on sustained sink: a fix counts as "actively climbing" iff its
+  // ROLL_S-second rolling-mean climb rate is positive. Each contiguous
+  // run of actively-climbing fixes (with duration ≥ SUB_MIN_DUR_S and
+  // gain ≥ SUB_MIN_GAIN_M) is a sub-thermal.
+  const subdivideThermal = (track, a, b) => {
+    const n = b - a + 1
+    if (n < 3) return []
+    const climbR = new Float32Array(n)
+    for (let k = 0; k < n; k++) {
+      const i = a + k
+      const t = track.t[i]
+      let lo = i
+      while (lo > a && t - track.t[lo - 1] <= ROLL_S / 2) lo--
+      let hi = i
+      while (hi < b && track.t[hi + 1] - t <= ROLL_S / 2) hi++
+      const dt = track.t[hi] - track.t[lo]
+      climbR[k] = dt > 0 ? (track.ele[hi] - track.ele[lo]) / dt : 0
+    }
+    const subs = []
+    let s = -1
+    for (let k = 0; k < n; k++) {
+      if (climbR[k] > 0) {
+        if (s == -1) s = k
+      } else if (s != -1) {
+        subs.push([a + s, a + k - 1])
+        s = -1
+      }
+    }
+    if (s != -1) subs.push([a + s, b])
+    return subs.filter(([rs, re]) => {
+      if (track.t[re] - track.t[rs] < SUB_MIN_DUR_S) return false
+      if (track.ele[re] - track.ele[rs] < SUB_MIN_GAIN_M) return false
+      // Signed heading-rotation accumulator. Real circling thermals
+      // produce monotone (CW or CCW) accumulated rotation ≥ 2π. Ridge
+      // back-and-forth, retrieves, and landings do not.
+      const lat0 = track.lat[rs]
+      const cosLat0 = Math.cos(lat0)
+      let prevH = null
+      let total = 0
+      for (let i = rs; i < re; i++) {
+        const dx = (track.lon[i + 1] - track.lon[i]) * cosLat0
+        const dy = (track.lat[i + 1] - track.lat[i])
+        if (dx == 0 && dy == 0) continue
+        const h = Math.atan2(dy, dx)
+        if (prevH != null) {
+          let dh = h - prevH
+          if (dh >  Math.PI) dh -= 2 * Math.PI
+          if (dh < -Math.PI) dh += 2 * Math.PI
+          total += dh
+        }
+        prevH = h
+      }
+      return Math.abs(total) >= SUB_MIN_ROT_RAD
+    })
+  }
+
+  // Per [a, b] index range, compute centroid + altitude stats for one
+  // sub-thermal record.
+  const summarize = (track, a, b) => {
+    let sLat = 0, sLon = 0, sAlt = 0, lo = +Infinity, hi = -Infinity
+    const n = b - a + 1
+    for (let i = a; i <= b; i++) {
+      sLat += track.lat[i]
+      sLon += track.lon[i]
+      sAlt += track.ele[i]
+      if (track.ele[i] < lo) lo = track.ele[i]
+      if (track.ele[i] > hi) hi = track.ele[i]
+    }
+    return {
+      tStart: track.t[a],
+      tEnd:   track.t[b],
+      duration: track.t[b] - track.t[a],
+      latRad: sLat / n,
+      lonRad: sLon / n,
+      altMean: sAlt / n,
+      altLo: lo, altHi: hi,
+    }
+  }
+
   const out = []
+  const transferList = []
   for (const path of paths) {
     try {
       const text = readFileSync(path, 'utf8')
       const parsed = IGCParser.parse(text, {lenient: true})
       const fixes = parsed.fixes || []
-      if (fixes.length < 60) {out.push({path, thermals: []}); continue}
+      if (fixes.length < 60) {
+        out.push({path, thermals: [], lat: null, lon: null, t: null})
+        continue
+      }
 
       // Lightweight altitude fusion: prefer GPS, fall back to pressure.
       const elev = fixes.map(f =>
@@ -73,35 +176,31 @@ if (!isMainThread) {
         Coord.deg(f.latitude, f.longitude, elev[i], new Date(f.timestamp)))
 
       const track = new Track(coords)   // _analyse runs in constructor
-      const thermals = track.thermals.map(([a, b]) => {
-        let sLat = 0, sLon = 0, sAlt = 0, lo = +Infinity, hi = -Infinity
-        const n = b - a + 1
-        for (let i = a; i <= b; i++) {
-          sLat += track.lat[i]
-          sLon += track.lon[i]
-          sAlt += track.ele[i]
-          if (track.ele[i] < lo) lo = track.ele[i]
-          if (track.ele[i] > hi) hi = track.ele[i]
-        }
-        return {
-          tStart: track.t[a],          // seconds (Unix)
-          tEnd:   track.t[b],
-          duration: track.t[b] - track.t[a],
-          latRad: sLat / n,
-          lonRad: sLon / n,
-          altMean: sAlt / n,
-          altLo: lo, altHi: hi,
-          // Indices into original fixes for snippet extraction
-          aTs: track.t[a],
-          bTs: track.t[b],
-        }
-      })
-      out.push({path, thermals})
+      const thermals = []
+      for (const [a, b] of track.thermals)
+        for (const [s, e] of subdivideThermal(track, a, b))
+          thermals.push(summarize(track, s, e))
+
+      // Per-fix position lookup for proximity-based snippet extraction.
+      // Float32 radians give ~0.4m precision at Earth-scale, ample for
+      // our 500m proximity test.
+      const np = track.lat.length
+      const lat = new Float32Array(np)
+      const lon = new Float32Array(np)
+      const t   = new Float64Array(np)
+      for (let i = 0; i < np; i++) {
+        lat[i] = track.lat[i]
+        lon[i] = track.lon[i]
+        t  [i] = track.t  [i]
+      }
+      out.push({path, thermals, lat, lon, t})
+      transferList.push(lat.buffer, lon.buffer, t.buffer)
     } catch (e) {
-      out.push({path, thermals: [], error: String(e.message || e)})
+      out.push({path, thermals: [], lat: null, lon: null, t: null,
+                error: String(e.message || e)})
     }
   }
-  parentPort.postMessage(out)
+  parentPort.postMessage(out, transferList)
 }
 // ─── End worker code path ────────────────────────────────────────────────
 
@@ -388,14 +487,19 @@ const main = async () => {
   const tasks = findTasks(args.roots)
   console.log(`Found ${tasks.length} tasks across ${args.roots.length} roots`)
 
-  // Process all tasks; build candidate shared thermals.
+  // Process all tasks; build candidate shared thermals. Each task's
+  // worker results carry per-flight position arrays we'll later use to
+  // do proximity-based snippet extraction (so the snippet population
+  // includes pilots transiting near the thermal, not just the ones who
+  // were classified as in-thermal at this moment — otherwise the model
+  // is graded only on "we know lift was here" data and a constant-up
+  // predictor scores well).
   const candidates = []
   let nIgc = 0, nDetected = 0
   for (const task of tasks) {
     nIgc += task.igcs.length
     const results = await runWorkerPool(task.igcs)
     nDetected += results.reduce((s, r) => s + r.thermals.length, 0)
-    // results: [{path, thermals: [...]}]
     const shared = clusterThermals(results)
     for (const sh of shared) {
       const pilotPaths = []
@@ -406,14 +510,17 @@ const main = async () => {
         tStart: sh.tStart, tEnd: sh.tEnd, duration: sh.duration,
         latRad: sh.latRad, lonRad: sh.lonRad,
         altMean: sh.altMean, altLo: sh.altLo, altHi: sh.altHi,
-        nPilots: sh.nPilots,
-        pilots: pilotPaths,                  // [{path, thermal}]
+        nPilots: sh.nPilots,                 // pilots actively climbing
+        pilots:  pilotPaths,                 // [{path, thermal}]
+        // Per-task flight positions for the proximity pass below.
+        _flights: results.filter(r => r.lat),  // skip parse-failed
       })
     }
     process.stdout.write(`  ${task.comp}/${task.task}: ${task.igcs.length} igc → ${shared.length} shared thermals\n`)
   }
-  console.log(`Parsed ${nIgc} IGCs, detected ${nDetected} per-pilot thermals, ` +
-              `${candidates.length} qualifying shared thermals (≥${MIN_PILOTS} pilots, ≥${MIN_DURATION_S}s).`)
+  console.log(`Parsed ${nIgc} IGCs, detected ${nDetected} per-pilot ` +
+              `sub-thermals, ${candidates.length} qualifying shared ` +
+              `thermals (≥${MIN_PILOTS} pilots, ≥${MIN_DURATION_S}s).`)
   if (!candidates.length) {console.error('no candidates'); process.exit(1)}
 
   buildFeatures(candidates)
@@ -426,9 +533,64 @@ const main = async () => {
   if (existsSync(args.out))
     rmSync(args.out, {recursive: true, force: true})
 
-  // Write snippets for picked thermals.
+  // For each picked shared thermal, find every pilot whose snippet
+  // should be emitted. The included time range per pilot is the union
+  // of:
+  //   1. their cluster-member sub-thermal (if any) — always included
+  //      so a cluster member's full circling track is preserved even
+  //      when their orbit takes them outside PROX_RADIUS_M of the
+  //      *cluster* centroid (which can land 500m+ from individual
+  //      member sub-thermal centroids in transitive-chain clusters)
+  //   2. any in-proximity range within [tMin, tMax] — captures
+  //      transit pilots who passed near the thermal without circling
+  // Returns null if neither yields any covered fixes.
+  const findIncludedRange = (flight, lat0, lon0, tMin, tMax, memberThermal) => {
+    const lat = flight.lat, lon = flight.lon, ts = flight.t
+    const np  = ts.length
+    let tEnter = +Infinity, tExit = -Infinity
+
+    // (1) cluster member: always include their sub-thermal time range.
+    if (memberThermal) {
+      tEnter = Math.min(tEnter, memberThermal.tStart)
+      tExit  = Math.max(tExit,  memberThermal.tEnd)
+    }
+
+    // (2) any in-proximity fix within the cluster's time window.
+    let lo = 0, hi = np
+    while (lo < hi) {const m = (lo + hi) >>> 1
+                    if (ts[m] < tMin) lo = m + 1; else hi = m}
+    const start = lo
+    lo = start; hi = np
+    while (lo < hi) {const m = (lo + hi) >>> 1
+                    if (ts[m] <= tMax) lo = m + 1; else hi = m}
+    const end = lo
+    if (end > start) {
+      const cosLat = Math.cos(lat0)
+      const r2 = PROX_RADIUS_M * PROX_RADIUS_M
+      let firstIn = -1, lastIn = -1
+      for (let i = start; i < end; i++) {
+        const dLat = lat[i] - lat0
+        const dLon = (lon[i] - lon0) * cosLat
+        const dxm = dLon * R_EARTH
+        const dym = dLat * R_EARTH
+        if (dxm * dxm + dym * dym <= r2) {
+          if (firstIn < 0) firstIn = i
+          lastIn = i
+        }
+      }
+      if (firstIn >= 0) {
+        tEnter = Math.min(tEnter, ts[firstIn])
+        tExit  = Math.max(tExit,  ts[lastIn])
+      }
+    }
+
+    if (tEnter > tExit) return null
+    return [tEnter, tExit]
+  }
+
   const manifest = {generatedAt: new Date().toISOString(),
                     seed: args.seed, count: args.count,
+                    proximityRadiusM: PROX_RADIUS_M,
                     candidates: [], picked: []}
   let snippetCount = 0
   for (let ci = 0; ci < candidates.length; ci++) {
@@ -440,36 +602,64 @@ const main = async () => {
       lat: c.latRad * 180 / Math.PI,
       lon: c.lonRad * 180 / Math.PI,
       altMean: c.altMean, altLo: c.altLo, altHi: c.altHi,
-      nPilots: c.nPilots,
+      nPilotsClimbing: c.nPilots,             // identified by clustering
       feat: c.feat,
     }
     manifest.candidates.push(baseEntry)
     if (!isPicked) continue
 
-    // Make a stable thermal id: HHMMSS within the day.
+    // Stable thermal id: HHMMSS within the day plus pilot count.
     const ms = c.tStart * 1000
     const d  = new Date(ms)
     const pad = n => String(n).padStart(2, '0')
     const stamp = `${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`
-    const thermalId = `${stamp}_n${c.nPilots}`
-    const outDir = join(args.out, c.comp, c.task, thermalId)
+    // Map source-IGC path → that pilot's cluster-member sub-thermal,
+    // for the inclusion union below.
+    const memberByPath = new Map(c.pilots.map(p => [p.path, p.thermal]))
     const pilotEntries = []
-    for (const {path, thermal} of c.pilots) {
-      const pilotId = basename(path).replace(/\.igc$/i, '')
-      const outFile = join(outDir, `${pilotId}.igc`)
-      const tStartMs = (thermal.tStart - SNIPPET_BUFFER_S) * 1000
-      const tEndMs   = (thermal.tEnd   + SNIPPET_BUFFER_S) * 1000
-      const nB = writeSnippet(path, tStartMs, tEndMs, outFile)
+    for (const flight of c._flights) {
+      const memberThermal = memberByPath.get(flight.path) || null
+      const range = findIncludedRange(flight, c.latRad, c.lonRad,
+                                      c.tStart, c.tEnd, memberThermal)
+      if (!range) continue
+      const [tEnter, tExit] = range
+      // Cluster members always pass the duration filter (their sub-
+      // thermal was ≥ SUB_MIN_DUR_S by construction). The filter only
+      // gates transit pilots whose proximity passage was very brief.
+      if (!memberThermal && tExit - tEnter < PROX_MIN_DUR_S) continue
+      const pilotId = basename(flight.path).replace(/\.igc$/i, '')
+      const tStartMs = (tEnter - SNIPPET_BUFFER_S) * 1000
+      const tEndMs   = (tExit  + SNIPPET_BUFFER_S) * 1000
+      pilotEntries.push({
+        pilotId, sourcePath: flight.path,
+        tEnter, tExit, tStartMs, tEndMs,
+        isMember: !!memberThermal,
+      })
+    }
+    if (!pilotEntries.length) continue
+    const thermalId = `${stamp}_n${pilotEntries.length}`
+    const outDir = join(args.out, c.comp, c.task, thermalId)
+    const writtenPilots = []
+    for (const p of pilotEntries) {
+      const outFile = join(outDir, `${p.pilotId}.igc`)
+      const nB = writeSnippet(p.sourcePath, p.tStartMs, p.tEndMs, outFile)
       if (nB > 0) {
         snippetCount++
-        pilotEntries.push({pilotId, sourcePath: path,
-                           tStart: thermal.tStart, tEnd: thermal.tEnd,
-                           altMean: thermal.altMean,
-                           snippetFixes: nB})
+        writtenPilots.push({
+          pilotId: p.pilotId, sourcePath: p.sourcePath,
+          tEnter: p.tEnter, tExit: p.tExit,
+          inProxDuration: p.tExit - p.tEnter,
+          isClusterMember: p.isMember,
+          snippetFixes: nB,
+        })
       }
     }
-    manifest.picked.push({...baseEntry, thermalId,
-                          outDir: relative('.', outDir), pilots: pilotEntries})
+    manifest.picked.push({
+      ...baseEntry, thermalId,
+      outDir: relative('.', outDir),
+      nPilotsInProx: writtenPilots.length,
+      pilots: writtenPilots,
+    })
   }
 
   // Sort manifest.candidates by (comp, task, tStart) for human reading.

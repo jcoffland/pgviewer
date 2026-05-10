@@ -19,7 +19,11 @@ import {detectCircleMembership} from './circleDetect.js'
 import {estimateCore}      from './coreModel.js'
 import {estimateCoreLSQ}   from './lsqCore.js'
 import {estimateCoreGrad}  from './gradCore.js'
+import {estimateCoreAGrad} from './agradCore.js'
 import {estimateCoreTik}   from './tikCore.js'
+import {estimateCoreATik}  from './atikCore.js'
+import {estimateCoreNaive} from './naiveCore.js'
+import {estimateCorePkfit} from './pkfitCore.js'
 import {estimateCoreCol}   from './colCore.js'
 import {estimateCoreWhar}  from './wharCore.js'
 
@@ -86,22 +90,23 @@ export const trackFromParsed = (parsed, filename = null) => {
   // cosine/closure/vfit/binned/resampled wind estimators) is kept
   // around. Order is the cycle order in the UI; first is default.
   const ACTIVE_MODELS = [
-    {algo: 'whar', wind: 'cosfit'},
-    {algo: 'whar', wind: 'mean'},
-    {algo: 'col',  wind: 'cosfit'},
-    {algo: 'col',  wind: 'mean'},
-    {algo: 'tik',  wind: 'cosfit'},
-    {algo: 'tik',  wind: 'mean'},
-    {algo: 'grad', wind: 'cosfit'},
-    {algo: 'grad', wind: 'mean'},
+    {algo: 'whar',  wind: 'cosfit'},
+    {algo: 'atik',  wind: 'cosfit'},
+    {algo: 'agrad', wind: 'cosfit'},
+    {algo: 'pkfit', wind: 'cosfit'},
+    {algo: 'naive', wind: 'cosfit'},
   ]
   const ALGO_RUN = {
-    ekf:  estimateCore,
-    lsq:  estimateCoreLSQ,
-    grad: estimateCoreGrad,
-    tik:  estimateCoreTik,
-    col:  estimateCoreCol,
-    whar: estimateCoreWhar,
+    ekf:   estimateCore,
+    lsq:   estimateCoreLSQ,
+    grad:  estimateCoreGrad,
+    agrad: estimateCoreAGrad,
+    tik:   estimateCoreTik,
+    atik:  estimateCoreATik,
+    col:   estimateCoreCol,
+    whar:  estimateCoreWhar,
+    naive: estimateCoreNaive,
+    pkfit: estimateCorePkfit,
   }
 
   // Wind: only estimate the algos actually referenced. Canonical
