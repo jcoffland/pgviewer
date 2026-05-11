@@ -90,8 +90,9 @@ export default {
     flyTo(kind, idx) {
       this.$emit('fly-to-item', {kind, idx})
     },
-    stepRoute(delta) {this.$refs.routePanel?.step(delta)},
-    stepTask(delta)  {this.$refs.taskPanel?.step(delta)},
+    stepMetric(delta) {this.$refs.metricsPanel?.step(delta)},
+    stepRoute(delta)  {this.$refs.routePanel?.step(delta)},
+    stepTask(delta)   {this.$refs.taskPanel?.step(delta)},
   },
 }
 </script>
@@ -141,6 +142,7 @@ export default {
       @update:selected-index='setSelected("waypoint", $event)',
       @fly-to='flyTo("waypoint", $event)')
     metrics-panel(
+      ref='metricsPanel',
       v-show='activeTab == "metrics"',
       :flights='flights',
       :selected-id='selectedId',

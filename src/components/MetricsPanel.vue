@@ -295,6 +295,28 @@ export default {
       this.rebuild()
     },
 
+    // Move selection by `delta` (±1) through the unified rows list
+    // with wraparound, then fly to the new item. First press when
+    // nothing is selected (metricKind == null) lands on row 0
+    // regardless of direction; subsequent presses step from there.
+    step(delta) {
+      const rows = this.rows
+      const n    = rows.length
+      if (!n) return
+      let next
+      if (!this.selected.metricKind) next = rows[0]
+      else {
+        const i    = rows.findIndex(
+          r => r.kind == this.selected.metricKind &&
+               r.index == this.selected[this.selected.metricKind])
+        const cur0 = i < 0 ? 0 : i
+        next = rows[((cur0 + delta) % n + n) % n]
+      }
+      if (!next) return
+      this.setSelected(next.kind, next.index)
+      this.$emit('fly-to', {kind: next.kind, idx: next.index})
+    },
+
     onRowClick(r) {
       // Toggle: clicking the active row deselects (showOnlySelected
       // mode falls back to "show all"). Clicking any other row

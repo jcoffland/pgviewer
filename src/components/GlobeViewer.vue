@@ -21,22 +21,22 @@ const CAMERA_PITCH = -CesiumMath.toRadians(45)
 const METRIC_PITCH = 0
 
 
-// UI flag → entity-group name on the FlightLayer.
+// tabLayers field → entity-group name on the FlightLayer.
 const TOGGLE_MAP = {
-  showWaypoints: 'task',
-  showThermals:  'thermals',
-  showGlides:    'glides',
-  showDives:     'dives',
-  showRoute:     'route',
+  waypoints: 'task',
+  thermals:  'thermals',
+  glides:    'glides',
+  dives:     'dives',
+  route:     'route',
 }
 
-// UI flag → primitive-group names. Primitive groups are custom Cesium
-// geometries (e.g. the oblique thermal cylinders + the per-vertex-colored
-// centerline polylines) rather than entities. One flag can drive multiple
-// groups; the showThermals toggle covers both the cylinder mesh and the
-// centerline.
+// tabLayers field → primitive-group names. Primitive groups are custom
+// Cesium geometries (e.g. the oblique thermal cylinders + the per-
+// vertex-colored centerline polylines) rather than entities. One flag
+// can drive multiple groups; the `thermals` toggle covers both the
+// cylinder mesh and the centerline.
 const PRIM_TOGGLE_MAP = {
-  showThermals: ['thermalCylinders', 'thermalCenters'],
+  thermals: ['thermalCylinders', 'thermalCenters'],
 }
 
 
@@ -87,30 +87,31 @@ const EMPTY_SELECTION = {
 
 export default {
   props: {
-    flights:           {type: Array, required: true},
-    selectedId:        {default: null},
-    primaryColoring:   {type: String, default: 'climb'},
-    coloringScope:     {type: String, default: 'selected'},
-    trailMode:         {type: Boolean, default: false},
-    trailWindowS:      {type: Number, default: 60},
-    showDot:           {type: Boolean, default: true},
-    showShadow:        Boolean,
-    showOnlySelected:  Boolean,
-    showOnlyCores:     Boolean,
-    showWaypoints:     Boolean,
-    showThermals:      Boolean,
-    showThermalTraces: Boolean,
-    showGlides:        Boolean,
-    showDives:         Boolean,
-    showRoute:         Boolean,
-    hoverTime:         {type: Number, default: null},
-    showEmpty:         {type: Boolean, default: true},
-    mode2D:            Boolean,
-    mapType:           {type: String, default: 'satellite'},
-    selected:          {type: Object, default: () => ({})},
+    flights:    {type: Array, required: true},
+    selectedId: {default: null},
+    selected:   {type: Object, default: () => ({})},
+
+    // {dot, shadow, onlySelected, onlyCores, thermalTraces,
+    //  trailMode, trailWindowS} — owned by App.vue's `display` group.
+    display:    {type: Object, required: true},
+
+    // {primary, scope} — owned by App.vue's `coloring` group.
+    coloring:   {type: Object, required: true},
+
+    // {thermals, glides, dives, route, waypoints} — derived in App.vue
+    // from the active bottom-panel tab.
+    tabLayers:  {type: Object, required: true},
+
+    hoverTime:  {type: Number, default: null},
+    showEmpty:  {type: Boolean, default: true},
+    mode2D:     Boolean,
+    mapType:    {type: String, default: 'satellite'},
   },
 
-  emits: ['terrain-ready', 'item-clicked', 'item-double-clicked'],
+  emits: [
+    'terrain-ready', 'item-clicked', 'item-double-clicked',
+    'update:mode2D',
+  ],
 
   data() {
     return {
@@ -202,26 +203,26 @@ export default {
   },
 
   watch: {
-    flights:           {handler: 'syncFlights', deep: false},
-    selectedId:        'syncFlights',
-    primaryColoring:   'syncFlights',
-    coloringScope:     'syncFlights',
-    trailMode:         'syncTrailParams',
-    trailWindowS:      'syncTrailParams',
-    showDot:           'syncHover',
-    showShadow:        'syncVisibility',
-    showOnlySelected:  'syncVisibility',
-    showOnlyCores:     'syncVisibility',
-    showWaypoints:     'syncVisibility',
-    showThermals:      'syncVisibility',
-    showThermalTraces: 'syncTracesVisibility',
-    showGlides:        'syncVisibility',
-    showDives:         'syncVisibility',
-    showRoute:         'syncVisibility',
-    hoverTime:         'syncHover',
-    mode2D:            'applySceneMode',
-    mapType:           'applyMapProvider',
-    selected:          {handler: 'syncSelectedAndVisibility', deep: true},
+    flights:                 {handler: 'syncFlights', deep: false},
+    selectedId:              'syncFlights',
+    'coloring.primary':      'syncFlights',
+    'coloring.scope':        'syncFlights',
+    'display.trailMode':     'syncTrailParams',
+    'display.trailWindowS':  'syncTrailParams',
+    'display.dot':           'syncHover',
+    'display.shadow':        'syncVisibility',
+    'display.onlySelected':  'syncVisibility',
+    'display.onlyCores':     'syncVisibility',
+    'display.thermalTraces': 'syncTracesVisibility',
+    'tabLayers.thermals':    'syncVisibility',
+    'tabLayers.glides':      'syncVisibility',
+    'tabLayers.dives':       'syncVisibility',
+    'tabLayers.route':       'syncVisibility',
+    'tabLayers.waypoints':   'syncVisibility',
+    hoverTime:               'syncHover',
+    mode2D:                  'applySceneMode',
+    mapType:                 'applyMapProvider',
+    selected:                {handler: 'syncSelectedAndVisibility', deep: true},
   },
 
   methods: {
@@ -230,8 +231,8 @@ export default {
     // multiple tracks). In 'selected' scope (default) only the selected
     // flight gets the chosen coloring; others render solid.
     coloringFor(f) {
-      if (this.coloringScope == 'all') return this.primaryColoring
-      return f.id == this.selectedId ? this.primaryColoring : 'solid_color'
+      if (this.coloring.scope == 'all') return this.coloring.primary
+      return f.id == this.selectedId ? this.coloring.primary : 'solid_color'
     },
 
     // The flights array, selection, or coloring changed. Only the truly
@@ -259,11 +260,11 @@ export default {
       const idsSig    = this.flights.map(f => f.id).join(',')
       const hiddenSig = this.flights.map(f => f.hidden ? 1 : 0).join('')
       const structural =
-        idsSig             != this._prevIdsSig    ||
-        hiddenSig          != this._prevHiddenSig ||
-        this.selectedId    != this._prevSelected  ||
-        this.primaryColoring != this._prevColoring ||
-        this.coloringScope != this._prevColoringScope
+        idsSig                 != this._prevIdsSig    ||
+        hiddenSig              != this._prevHiddenSig ||
+        this.selectedId        != this._prevSelected  ||
+        this.coloring.primary  != this._prevColoring  ||
+        this.coloring.scope    != this._prevColoringScope
       const addedAny = this.flights.some(f => !this.layers.has(f.id))
 
       // Recompute aggregate scales only when the flight set membership
@@ -287,8 +288,8 @@ export default {
       const rebuildAll = removedAny || addedAny
       const added      = []
 
-      const wantTrail = this.trailMode
-        ? {windowS: this.trailWindowS, fadeFrac: 0.25}
+      const wantTrail = this.display.trailMode
+        ? {windowS: this.display.trailWindowS, fadeFrac: 0.25}
         : null
 
       for (const f of this.flights) {
@@ -325,7 +326,7 @@ export default {
       }
       // Newly-created layers don't have traces enabled by default; push
       // the current toggle state so they appear if it's on.
-      if (added.length && this.showThermalTraces)
+      if (added.length && this.display.thermalTraces)
         for (const l of added) l.setTracesEnabled(true)
       if (added.length) this.flyToLayers(added)
 
@@ -335,11 +336,11 @@ export default {
       // hit when many flights load at once.
       this.ensureSelectedTerrain()
 
-      this._prevIdsSig         = idsSig
-      this._prevHiddenSig      = hiddenSig
-      this._prevSelected       = this.selectedId
-      this._prevColoring       = this.primaryColoring
-      this._prevColoringScope  = this.coloringScope
+      this._prevIdsSig        = idsSig
+      this._prevHiddenSig     = hiddenSig
+      this._prevSelected      = this.selectedId
+      this._prevColoring      = this.coloring.primary
+      this._prevColoringScope = this.coloring.scope
     },
 
 
@@ -350,8 +351,8 @@ export default {
     syncTrailParams() {
       for (const layer of this.layers.values())
         layer.setTrailParams({
-          enabled: this.trailMode,
-          windowS: this.trailWindowS,
+          enabled: this.display.trailMode,
+          windowS: this.display.trailWindowS,
         })
       this.syncHover()
     },
@@ -362,7 +363,7 @@ export default {
     // layer; subsequent toggles are O(1) primitive add/remove.
     syncTracesVisibility() {
       for (const layer of this.layers.values())
-        layer.setTracesEnabled(this.showThermalTraces)
+        layer.setTracesEnabled(this.display.thermalTraces)
       this.syncHover()
     },
 
@@ -482,7 +483,7 @@ export default {
       // filter is off and all items show as usual. Other layers
       // (route, waypoints) are unaffected.
       const sel    = this.selected || {}
-      const onlyOn = this.showOnlySelected && sel.metricKind != null
+      const onlyOn = this.display.onlySelected && sel.metricKind != null
       const filter = onlyOn
         ? {kind: sel.metricKind, idx: sel[sel.metricKind]}
         : null
@@ -491,18 +492,18 @@ export default {
         if (!layer) continue
         const isSelected = f.id == this.selectedId
         layer.setTrackVisible(!f.hidden)
-        layer.setShadowVisible(isSelected && this.showShadow && !this.mode2D)
+        layer.setShadowVisible(isSelected && this.display.shadow && !this.mode2D)
         // Push selection BEFORE building the thermals group so the
         // colors are right on first render.
         layer.setSelected(isSelected ? this.selected : EMPTY_SELECTION)
-        for (const [flag, group] of Object.entries(TOGGLE_MAP))
-          layer.setEntityGroupVisible(group, isSelected && this[flag])
-        for (const [flag, groups] of Object.entries(PRIM_TOGGLE_MAP))
+        for (const [field, group] of Object.entries(TOGGLE_MAP))
+          layer.setEntityGroupVisible(group, isSelected && this.tabLayers[field])
+        for (const [field, groups] of Object.entries(PRIM_TOGGLE_MAP))
           for (const group of groups) {
-            let v = isSelected && this[flag]
+            let v = isSelected && this.tabLayers[field]
             // "Show only cores" hides the cylinder body but keeps the
             // colored centerline polylines visible.
-            if (group == 'thermalCylinders' && this.showOnlyCores) v = false
+            if (group == 'thermalCylinders' && this.display.onlyCores) v = false
             layer.setPrimitiveGroupVisible(group, v)
           }
         if (isSelected) layer.applyMetricFilter(filter)
@@ -715,6 +716,79 @@ export default {
         if (dot.show) positions.push(dot.position.getValue())
       if (!positions.length) return
       this.flyToPoints(positions)
+    },
+
+
+    // Fly to the indexed item of `kind` in `flight`. If currently in
+    // 2D mode, exit 2D first (via v-model emit) and defer the fly so
+    // it wins over applySceneMode's own flyToAll. Centralises the
+    // "click row → frame the right thing in 3D" dispatch so callers
+    // (App, bottom panel rows) don't have to know which fly method
+    // each kind uses.
+    flyToItem(flight, kind, idx) {
+      if (this.mode2D) {
+        this.$emit('update:mode2D', false)
+        this.$nextTick(() => this._dispatchFlyToItem(flight, kind, idx))
+      } else this._dispatchFlyToItem(flight, kind, idx)
+    },
+
+    _dispatchFlyToItem(flight, kind, idx) {
+      if (!flight) return
+      const t       = flight.track
+      // Takeoff elevation is a sensible "task altitude" heuristic for
+      // flyTos that don't carry native elevation (waypoint/route
+      // ground anchors), so the camera target doesn't end up
+      // underground in mountainous regions.
+      const eleHint = t.ele && t.ele.length ? t.ele[0] : 0
+
+      if (kind == 'thermal') {
+        const seg = t.thermals?.[idx]
+        if (seg) this.flyToThermal(flight, [seg[0], seg[1]], idx)
+        return
+      }
+      if (kind == 'glide' || kind == 'dive') {
+        const seg = (kind == 'glide' ? t.glides : t.dives)?.[idx]
+        if (seg) this.flyToFixRange(flight, [seg[0], seg[1]])
+        return
+      }
+      if (kind == 'waypoint') {
+        // WaypointsPanel shows interior turnpoints only: drops the
+        // first (TAKEOFF) and last (LANDING) C-record entries. The
+        // alternating row index references this interior subset.
+        const all = t.declaration?.tps
+        if (!all || all.length < 3) return
+        const isNull = c => c.lat == 0 && c.lon == 0
+        const interior = all.slice(1, -1).filter(tp => !isNull(tp.coord))
+        const coords = idx % 2 == 0
+          ? [interior[idx / 2]?.coord]
+          : [interior[(idx - 1) / 2]?.coord,
+             interior[(idx + 1) / 2]?.coord]
+        const real = coords.filter(c => c)
+        if (real.length) this.flyToCoords(real, eleHint, {clampToGround: true})
+        return
+      }
+      if (kind == 'routeLeg') {
+        // RoutePanel emits a rich payload (point or leg with full
+        // coords) so we don't have to re-derive point ↔ leg alignment
+        // from a row index. `idx` here is that payload object.
+        const off = t.geoidOffset || 0
+        const bump = c => ({
+          lat: c.lat, lon: c.lon, latDeg: c.latDeg, lonDeg: c.lonDeg,
+          ele: c.ele + off,
+        })
+        let coords, onGround
+        if (idx && idx.type == 'point') {
+          coords   = [bump(idx.coord)]
+          // S/E sit on terrain; clamp so they don't end up ~50m
+          // underground (orthometric track.ele vs ellipsoidal Cesium).
+          // Interior turnpoints and leg endpoints are in-air.
+          onGround = idx.kind == 'takeoff' || idx.kind == 'landing'
+        } else if (idx && idx.type == 'leg') {
+          coords   = [bump(idx.a), bump(idx.b)]
+          onGround = false
+        } else return
+        this.flyToCoords(coords, eleHint, {clampToGround: onGround})
+      }
     },
 
 
@@ -1139,7 +1213,7 @@ export default {
             this.hoverDots.set(f.id, dot)
           }
           dot.position = pos
-          dot.show     = this.showDot
+          dot.show     = this.display.dot
           visit.add(f.id)
         }
       }
@@ -1147,7 +1221,7 @@ export default {
       // Hide dots whose flight wasn't visited this frame, or globally if
       // the showDot toggle is off.
       for (const [id, dot] of this.hoverDots)
-        if (!visit.has(id) || !this.showDot) dot.show = false
+        if (!visit.has(id) || !this.display.dot) dot.show = false
     },
   },
 }
