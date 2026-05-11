@@ -1,15 +1,15 @@
 // XContest-style XC scoring for one IGC flight.
 //
-// Wraps igc-xc-score's solver (vendored under ./xc/). The solver expects
-// igc-parser's output shape; pass that in directly. The solver is a
-// generator yielding successively better candidate solutions; we drive
-// the iterator manually so we capture the final value even when the
-// solver completes without yielding (in which case it `return`s the
-// optimum, which for-of would skip).
+// Wraps the vendored igc-xc-score solver (sibling files in this
+// directory). The solver expects igc-parser's output shape; pass that
+// in directly. The solver is a generator yielding successively better
+// candidate solutions; we drive the iterator manually so we capture
+// the final value even when the solver completes without yielding (in
+// which case it `return`s the optimum, which for-of would skip).
 //
 // Returns null when scoring isn't possible (e.g. too few fixes, no
 // closed solution).
-import {solver, scoringRules} from './xc/index.js'
+import {solver, scoringRules} from './index.js'
 
 
 // Maps the scoring rule's `code` to our local icon key.

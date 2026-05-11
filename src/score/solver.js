@@ -6,7 +6,7 @@
  * @module igc-xc-score
  * @author Momtchil Momtchev <momtchil@momtchev.com>
  */
-import MinHeap from '../../util/MinHeap.js';
+import MinHeap from '../util/MinHeap.js';
 import { Solution } from './solution.js';
 import { Range, Point } from './foundation.js';
 import * as geom from './geom.js';
