@@ -4,22 +4,20 @@
 // built up front; coloring-key changes rebuild geometry, trail-mode
 // changes only push uniforms.
 
-import {Cartesian3, Color} from 'cesium'
-import {buildRibbon} from '../lineData.js'
-import {ribbonPrimitive} from '../lineRenderer.js'
+import {Cartesian3, Color}       from 'cesium'
+import {RibbonData}              from '../ribbonData.js'
+import {Ribbon}                  from '../ribbon.js'
 import {N_BUCKETS, segmentValue} from '../colorScales.js'
-import {
-  applyTrailOpts, setTrailTime, updateTrailOpts,
-} from '../trailUniforms.js'
+import {RibbonLayer}             from './ribbonLayer.js'
 
 
 const TRACK_HALF_WIDTH_PX = 1.5
 
 
-// Build a Cesium Primitive holding the track ribbon. Degenerate (n < 2)
-// tracks emit an empty ribbon: `buildRibbon` produces zero indices for
-// a single-point polyline, so the primitive renders nothing.
-const buildTrackPrimitive = (flight, key, scale) => {
+// Build a Ribbon from the whole track. Degenerate (n < 2) tracks emit
+// an empty ribbon — RibbonData produces zero indices for a single-point
+// polyline, so the primitive renders nothing.
+const buildTrackRibbon = (flight, key, scale) => {
   const track = flight.track
   const n     = track.lat.length
   const t0    = n ? track.t[0] : 0
@@ -66,64 +64,43 @@ const buildTrackPrimitive = (flight, key, scale) => {
     }
   }
 
-  const ribbonData = buildRibbon([{positions, colors, times, dts: null}])
-  const prim = ribbonPrimitive(ribbonData, {halfWidthPx: TRACK_HALF_WIDTH_PX})
-  prim._pgvRibbonT0 = t0
-  return prim
+  const data = new RibbonData([{positions, colors, times, dts: null}])
+  const ribbon = new Ribbon(data, {halfWidthPx: TRACK_HALF_WIDTH_PX})
+  ribbon.setT0(t0)
+  return ribbon
 }
 
 
-export class TrackLayer {
+export class TrackLayer extends RibbonLayer {
+  visible = true
+
   constructor(flight, scales, coloringKey, trailOpts = null) {
-    this.flight      = flight
-    this.scales      = scales
+    super(flight, scales, trailOpts)
     this.coloringKey = coloringKey
-    this.trailOpts   = trailOpts
-    this.viewer      = null
-    this.visible     = true
-    this.prim        = this._build()
+    this._replaceRibbon(this._build())
   }
 
   attach(viewer) {
-    this.viewer = viewer
-    viewer.scene.primitives.add(this.prim)
-    this.prim.show = this.visible
-  }
-
-  detach() {
-    if (!this.viewer) return
-    this.viewer.scene.primitives.remove(this.prim)
-    this.viewer = null
+    super.attach(viewer)
+    if (this.ribbon) this.ribbon.show = this.visible
   }
 
   setVisible(v) {
     this.visible = v
-    this.prim.show = v
+    if (this.ribbon) this.ribbon.show = v
   }
 
-  // Replace the primitive with one built against `coloringKey` and the
+  // Replace the ribbon with one built against `coloringKey` and the
   // optional `trailOpts` patch (undefined to leave trail mode alone).
   rebuild(coloringKey, trailOpts) {
     this.coloringKey = coloringKey
     if (trailOpts !== undefined) this.trailOpts = trailOpts
-    if (this.viewer) this.viewer.scene.primitives.remove(this.prim)
-    this.prim = this._build()
-    if (this.viewer) {
-      this.viewer.scene.primitives.add(this.prim)
-      this.prim.show = this.visible
-    }
-  }
-
-  setTrailTime(tWall) { setTrailTime(this.prim, tWall) }
-
-  setTrailParams(patch) {
-    this.trailOpts = updateTrailOpts(this.prim, this.trailOpts, patch)
+    this._replaceRibbon(this._build())
+    if (this.ribbon) this.ribbon.show = this.visible
   }
 
   _build() {
-    const prim = buildTrackPrimitive(
+    return buildTrackRibbon(
       this.flight, this.coloringKey, this.scales[this.coloringKey])
-    applyTrailOpts(prim, this.trailOpts)
-    return prim
   }
 }

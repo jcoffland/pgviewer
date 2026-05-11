@@ -6,7 +6,7 @@ import {
   ScreenSpaceEventType, Terrain, Transforms, UrlTemplateImageryProvider,
   Viewer, sampleTerrain, sampleTerrainMostDetailed,
 } from 'cesium'
-import {aggregateBounds, buildScale, FlightLayer} from '../render/flightRender.js'
+import {aggregateBounds, buildScale, FlightLayer} from '../render/flightLayer.js'
 
 
 // Pitch (radians) used by all programmatic camera moves. Negative = looking

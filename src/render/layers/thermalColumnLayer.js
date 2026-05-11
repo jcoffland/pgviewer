@@ -2,21 +2,22 @@
 // (cylinders + centerlines), both built from the same per-band-knot
 // representation of each thermal segment.
 //
-//   Cylinders   — true oblique cylinder meshes per BAND_HEIGHT band,
-//                 coloured by the band's mean coreStrength through the
-//                 climb palette. Custom lit appearance.
-//   Centerlines — a world-space-thickness ribbon through the band
-//                 centers. Uses the shared ribbon primitive so it
-//                 scales naturally with the surrounding cylinder.
+//   ThermalCylindersLayer — true oblique cylinder meshes per BAND_HEIGHT
+//                           band, coloured by the band's mean coreStrength
+//                           through the climb palette. Custom lit shader.
+//   ThermalCentersLayer   — world-space-thickness ribbon through the
+//                           band centers. Uses the shared ribbon primitive
+//                           so it scales naturally with the cylinder.
 
 import {
   Appearance, BoundingSphere, Cartesian3, ComponentDatatype,
   Geometry, GeometryAttribute, GeometryInstance, Primitive,
   PrimitiveType, Transforms,
 } from 'cesium'
-import {buildRibbon} from '../lineData.js'
-import {ribbonPrimitive} from '../lineRenderer.js'
-import {IndexedGroup, primitiveAdapter} from '../sceneGroups.js'
+import {RibbonData}       from '../ribbonData.js'
+import {Ribbon}           from '../ribbon.js'
+import {primitiveAdapter} from '../sceneGroup.js'
+import {IndexedGroup}     from '../indexedGroup.js'
 
 
 const BAND_HEIGHT       = 25      // metres per band
@@ -32,7 +33,7 @@ const CENTER_LINE_HALF_WIDTH_M = 10
 // looking it up in the climb-colour scale. The track-side climb scale
 // is calibrated on the pilot's GPS climb rate, which lags the air's
 // true vertical velocity by roughly one paraglider polar sink.
-const THERMAL_COLOR_OFFSET   = 1.5
+const THERMAL_COLOR_OFFSET = 1.5
 
 const R_E = 6371000
 
@@ -40,7 +41,6 @@ const R_E = 6371000
 // Walk fixes in [a, b], accumulate weighted means at altitude knots
 // (k = floor(ele / BAND_HEIGHT)). Each fix contributes to its two
 // bracketing knots so band boundaries align without stair-stepping.
-// Returns Map(k → {lon, lat, r, W}); empty when no usable fixes.
 const buildSegmentKnots = (track, a, b, cosLat0) => {
   const sums = new Map()
   for (let i = a; i <= b; i++) {
@@ -129,8 +129,8 @@ const smoothHalfWin = () => Math.max(0, Math.round(SMOOTH_HEIGHT_M / BAND_HEIGHT
 
 
 // Visit each thermal segment with its prepared (knots, sorted-keys).
-// Yields {knots, ksAll, s} for non-degenerate segments, null buckets
-// otherwise — the caller pushes nulls to keep the index alignment.
+// Yields {knots, ksAll, s} for non-degenerate segments, null otherwise —
+// callers push nulls to keep the index alignment with t.thermals.
 const walkSegments = (flight, climbScale) => {
   const t = flight.track
   if (!t.coreX || !t.thermals || !t.thermals.length) return []
@@ -275,78 +275,73 @@ const buildColumnGeometry = (knots, ksAll, climbScale, off) => {
 }
 
 
-// Each per-thermal bucket is either null (degenerate) or a 1-element
-// [Primitive] array — the shape the primitiveAdapter expects.
-const buildCylinderBuckets = (flight, scales) => {
-  const climbScale = scales && scales.climb
-  const off = flight.track.geoidOffset || 0
-  return walkSegments(flight, climbScale).map(seg => {
-    if (!seg) return null
-    const geom = buildColumnGeometry(seg.knots, seg.ksAll, climbScale, off)
-    if (!geom) return null
-    return [new Primitive({
-      geometryInstances: new GeometryInstance({
-        geometry: geom,
-        id: {_kind: 'thermal', _idx: seg.s},
-      }),
-      appearance:       buildColumnAppearance(),
-      asynchronous:     false,
-      compressVertices: false,
-    })]
-  })
+export class ThermalCylindersLayer extends IndexedGroup {
+  adapter  = primitiveAdapter
+  kindName = 'thermal'
+
+  build(flight, scales) {
+    const climbScale = scales && scales.climb
+    const off = flight.track.geoidOffset || 0
+    return walkSegments(flight, climbScale).map(seg => {
+      if (!seg) return null
+      const geom = buildColumnGeometry(seg.knots, seg.ksAll, climbScale, off)
+      if (!geom) return null
+      return [new Primitive({
+        geometryInstances: new GeometryInstance({
+          geometry: geom,
+          id: {_kind: 'thermal', _idx: seg.s},
+        }),
+        appearance:       buildColumnAppearance(),
+        asynchronous:     false,
+        compressVertices: false,
+      })]
+    })
+  }
 }
 
 
-const buildCenterBuckets = (flight, scales) => {
-  const climbScale = scales && scales.climb
-  const off = flight.track.geoidOffset || 0
-  return walkSegments(flight, climbScale).map(seg => {
-    if (!seg) return null
-    const {ksAll, knots, s} = seg
-    const P = ksAll.length
+export class ThermalCentersLayer extends IndexedGroup {
+  adapter  = primitiveAdapter
+  kindName = 'thermal'
 
-    const flat = new Array(P * 3)
-    for (let i = 0; i < P; i++) {
-      const kn = knots.get(ksAll[i])
-      flat[i * 3    ] = kn.lon * 180 / Math.PI
-      flat[i * 3 + 1] = kn.lat * 180 / Math.PI
-      flat[i * 3 + 2] = ksAll[i] * BAND_HEIGHT + off
-    }
-    const carts = Cartesian3.fromDegreesArrayHeights(flat)
+  build(flight, scales) {
+    const climbScale = scales && scales.climb
+    const off = flight.track.geoidOffset || 0
+    return walkSegments(flight, climbScale).map(seg => {
+      if (!seg) return null
+      const {ksAll, knots, s} = seg
+      const P = ksAll.length
 
-    const positions = new Float64Array(P * 3)
-    const colors    = new Float32Array(P * 4)
-    const times     = new Float32Array(P)
-    for (let i = 0; i < P; i++) {
-      positions[i * 3    ] = carts[i].x
-      positions[i * 3 + 1] = carts[i].y
-      positions[i * 3 + 2] = carts[i].z
-      const kn   = knots.get(ksAll[i])
-      const rgba = climbScale.color(kn.W - THERMAL_COLOR_OFFSET)
-      colors[i * 4    ] = rgba[0]
-      colors[i * 4 + 1] = rgba[1]
-      colors[i * 4 + 2] = rgba[2]
-      colors[i * 4 + 3] = 1
-    }
+      const flat = new Array(P * 3)
+      for (let i = 0; i < P; i++) {
+        const kn = knots.get(ksAll[i])
+        flat[i * 3    ] = kn.lon * 180 / Math.PI
+        flat[i * 3 + 1] = kn.lat * 180 / Math.PI
+        flat[i * 3 + 2] = ksAll[i] * BAND_HEIGHT + off
+      }
+      const carts = Cartesian3.fromDegreesArrayHeights(flat)
 
-    const ribbonData = buildRibbon([{positions, colors, times, dts: null}])
-    return [ribbonPrimitive(ribbonData, {
-      halfWidthM: CENTER_LINE_HALF_WIDTH_M,
-      id:         {_kind: 'thermal', _idx: s, _role: 'center'},
-    })]
-  })
+      const positions = new Float64Array(P * 3)
+      const colors    = new Float32Array(P * 4)
+      const times     = new Float32Array(P)
+      for (let i = 0; i < P; i++) {
+        positions[i * 3    ] = carts[i].x
+        positions[i * 3 + 1] = carts[i].y
+        positions[i * 3 + 2] = carts[i].z
+        const kn   = knots.get(ksAll[i])
+        const rgba = climbScale.color(kn.W - THERMAL_COLOR_OFFSET)
+        colors[i * 4    ] = rgba[0]
+        colors[i * 4 + 1] = rgba[1]
+        colors[i * 4 + 2] = rgba[2]
+        colors[i * 4 + 3] = 1
+      }
+
+      const data = new RibbonData([{positions, colors, times, dts: null}])
+      const ribbon = new Ribbon(data, {
+        halfWidthM: CENTER_LINE_HALF_WIDTH_M,
+        id:         {_kind: 'thermal', _idx: s, _role: 'center'},
+      })
+      return [ribbon.primitive]
+    })
+  }
 }
-
-
-export const makeThermalCylindersLayer = () => new IndexedGroup({
-  build:    (flight, scales) => buildCylinderBuckets(flight, scales),
-  adapter:  primitiveAdapter,
-  kindName: 'thermal',
-})
-
-
-export const makeThermalCentersLayer = () => new IndexedGroup({
-  build:    (flight, scales) => buildCenterBuckets(flight, scales),
-  adapter:  primitiveAdapter,
-  kindName: 'thermal',
-})

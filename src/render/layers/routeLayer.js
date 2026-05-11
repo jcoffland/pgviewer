@@ -8,72 +8,71 @@ import {
   VerticalOrigin,
 } from 'cesium'
 import {TURNPOINT_ICON, START_ICON, END_ICON} from '../../igc/routeIcons.js'
-import {Group, entityAdapter} from '../sceneGroups.js'
-import {simpleLineEntity} from '../lineRenderer.js'
+import {entityAdapter} from '../sceneGroup.js'
+import {Group}         from '../group.js'
+import {SimpleLine}    from '../simpleLine.js'
 
 
 const TRACK_WIDTH = 2
 
 
-const buildRoute = flight => {
-  const route = flight.score && flight.score.route
-  if (!route || !route.legs || !route.legs.length) return []
-  const out = []
-  const off = flight.track.geoidOffset || 0
+export class RouteLayer extends Group {
+  adapter = entityAdapter
 
-  for (const leg of route.legs)
-    out.push(simpleLineEntity({
-      coords:    [leg.a.lon, leg.a.lat, leg.a.ele + off,
-                  leg.b.lon, leg.b.lat, leg.b.ele + off],
-      color:     Color.WHITE,
-      width:     TRACK_WIDTH,
-      depthFail: true,
-      withAlt:   true,
-    }))
+  build(flight) {
+    const route = flight.score && flight.score.route
+    if (!route || !route.legs || !route.legs.length) return []
+    const out = []
+    const off = flight.track.geoidOffset || 0
 
-  // Turnpoint markers at each leg endpoint.
-  for (const tp of route.tps || []) {
-    out.push(new Entity({
-      position: Cartesian3.fromDegrees(tp.lon, tp.lat, tp.ele + off),
-      billboard: {
-        image:            TURNPOINT_ICON,
-        verticalOrigin:   VerticalOrigin.CENTER,
-        horizontalOrigin: HorizontalOrigin.CENTER,
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
-      },
-    }))
-  }
+    for (const leg of route.legs)
+      out.push(new SimpleLine({
+        coords:    [leg.a.lon, leg.a.lat, leg.a.ele + off,
+                    leg.b.lon, leg.b.lat, leg.b.ele + off],
+        color:     Color.WHITE,
+        width:     TRACK_WIDTH,
+        depthFail: true,
+        withAlt:   true,
+      }).entity)
 
-  // Start (takeoff) and end (landing) markers at the first and last
-  // track fixes. Clamped to terrain because IGC altitudes are
-  // orthometric while Cesium's positioning is ellipsoidal — passing
-  // the raw ele puts the icon ~50m underground in mountainous regions.
-  const t = flight.track
-  const n = t.lat.length
-  if (2 <= n) {
-    const deg = i => [t.lon[i] * 180 / Math.PI, t.lat[i] * 180 / Math.PI]
-    const [lo0, la0] = deg(0)
-    const [loN, laN] = deg(n - 1)
-    for (const [coords, image] of [[[lo0, la0], START_ICON],
-                                   [[loN, laN], END_ICON]]) {
+    // Turnpoint markers at each leg endpoint.
+    for (const tp of route.tps || []) {
       out.push(new Entity({
-        position: Cartesian3.fromDegrees(coords[0], coords[1], 0),
+        position: Cartesian3.fromDegrees(tp.lon, tp.lat, tp.ele + off),
         billboard: {
-          image,
+          image:            TURNPOINT_ICON,
           verticalOrigin:   VerticalOrigin.CENTER,
           horizontalOrigin: HorizontalOrigin.CENTER,
-          heightReference:  HeightReference.CLAMP_TO_GROUND,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
       }))
     }
+
+    // Start (takeoff) and end (landing) markers at the first and last
+    // track fixes. Clamped to terrain because IGC altitudes are
+    // orthometric while Cesium's positioning is ellipsoidal — passing
+    // the raw ele puts the icon ~50m underground in mountainous regions.
+    const t = flight.track
+    const n = t.lat.length
+    if (2 <= n) {
+      const deg = i => [t.lon[i] * 180 / Math.PI, t.lat[i] * 180 / Math.PI]
+      const [lo0, la0] = deg(0)
+      const [loN, laN] = deg(n - 1)
+      for (const [coords, image] of [[[lo0, la0], START_ICON],
+                                     [[loN, laN], END_ICON]]) {
+        out.push(new Entity({
+          position: Cartesian3.fromDegrees(coords[0], coords[1], 0),
+          billboard: {
+            image,
+            verticalOrigin:   VerticalOrigin.CENTER,
+            horizontalOrigin: HorizontalOrigin.CENTER,
+            heightReference:  HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
+        }))
+      }
+    }
+
+    return out
   }
-
-  return out
 }
-
-
-export const makeRouteLayer = () => new Group({
-  build:   flight => buildRoute(flight),
-  adapter: entityAdapter,
-})

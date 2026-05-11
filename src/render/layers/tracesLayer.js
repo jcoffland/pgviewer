@@ -3,23 +3,16 @@
 // t_origin), projected forward and backward by per-altitude-band wind
 // (horizontally) and the fix's own netto climb rate W (vertically).
 //
-// The cumulative horizontal drift at each step is CPU-baked from the
-// segment's altitude-sorted per-fix winds (same approach as parband's
-// band-wind interpolation), so a tracer that crosses a wind-shear layer
-// curves accordingly.
-//
 // Built lazily on first show (geometry is much heavier than the track).
 // Trail-mode shares uniforms with TrackLayer's ribbon: tracers whose
 // origin time is outside [currentTime − windowS, currentTime] are
 // discarded as the scrubber moves.
 
 import {Cartesian3, Matrix4, Transforms} from 'cesium'
-import {buildRibbon} from '../lineData.js'
-import {ribbonPrimitive} from '../lineRenderer.js'
-import {N_BUCKETS} from '../colorScales.js'
-import {
-  applyTrailOpts, setTrailTime, updateTrailOpts,
-} from '../trailUniforms.js'
+import {RibbonData}                      from '../ribbonData.js'
+import {Ribbon}                          from '../ribbon.js'
+import {N_BUCKETS}                       from '../colorScales.js'
+import {RibbonLayer}                     from './ribbonLayer.js'
 
 
 const TRACES_HALF_WIDTH_PX   = 1
@@ -30,9 +23,8 @@ const TRACES_NETTO_THRESHOLD = 0.25
 const TRACES_SINK_CONST      = 1.5
 
 
-// Build an altitude→wind lookup for one thermal segment. Collects every
-// per-fix (alt, windX, windY) inside [a, b], sorts by altitude, and
-// returns a function that linearly interpolates between samples
+// Altitude→wind lookup for one thermal segment. Sorts the segment's
+// per-fix winds by altitude and linearly interpolates between samples
 // (clamped at the boundaries). Matches parband's band-wind interpolation
 // so the visualised trace shape agrees with what the core estimator uses.
 const buildSegmentBandWind = (track, a, b) => {
@@ -60,12 +52,8 @@ const buildSegmentBandWind = (track, a, b) => {
 }
 
 
-// Bake one tracer into a polyline. Returns
-//   {positions: Float64(3·P), colors: Float32(4·P),
-//    times: Float32(P), dts: Float32(P), tOrigin}
-// where P = 2N+1 and each step's world Cartesian is origin + ENU basis ×
-// (drift_east, drift_north, dAlt). dts holds the signed time-from-origin
-// for the confidence fade in the fragment shader.
+// Bake one tracer into a polyline. Returns the polyline payload that
+// RibbonData consumes plus tOrigin for sort ordering.
 const buildTracerPolyline = (
   windAt, lat, lon, ele, t, W, color, N, STEP, mat,
 ) => {
@@ -83,8 +71,8 @@ const buildTracerPolyline = (
   const times     = new Float32Array(P)
   const dts       = new Float32Array(P)
 
-  // Pre-compute cumulative drift (midpoint integration of wind(z)/W).
-  // driftE[k] / driftN[k] correspond to signed step (k − N).
+  // Cumulative drift via midpoint integration of wind(z)/W. driftE[k] /
+  // driftN[k] correspond to signed step (k − N).
   const driftE = new Float64Array(P)
   const driftN = new Float64Array(P)
   let cumE = 0, cumN = 0
@@ -118,8 +106,8 @@ const buildTracerPolyline = (
 }
 
 
-// Returns a Primitive or null when the flight has no qualifying tracers.
-const buildTracesPrimitive = (flight, scale) => {
+// Returns a Ribbon or null when the flight has no qualifying tracers.
+const buildTracesRibbon = (flight, scale) => {
   const track = flight.track
   if (!track.thermals || !track.thermals.length) return null
   if (!track.windX) return null
@@ -158,89 +146,49 @@ const buildTracesPrimitive = (flight, scale) => {
   // clips a prefix of tracers cleanly.
   polylines.sort((p, q) => p.tOrigin - q.tOrigin)
 
-  const ribbonData = buildRibbon(polylines)
-  const prim = ribbonPrimitive(
-    ribbonData, {halfWidthPx: TRACES_HALF_WIDTH_PX,
-                 timeHorizon: TRACES_TIME_HORIZON_S})
-  prim._pgvRibbonT0 = t0
-  return prim
+  const data = new RibbonData(polylines)
+  const ribbon = new Ribbon(data, {halfWidthPx: TRACES_HALF_WIDTH_PX,
+                                   timeHorizon: TRACES_TIME_HORIZON_S})
+  ribbon.setT0(t0)
+  return ribbon
 }
 
 
-export class TracesLayer {
-  constructor(flight, scales, trailOpts = null) {
-    this.flight       = flight
-    this.scales       = scales
-    this.trailOpts    = trailOpts
-    this.viewer       = null
-    this.prim         = null
-    this.enabled      = false
-    this.trackVisible = true
-    this._attached    = false
-  }
+export class TracesLayer extends RibbonLayer {
+  enabled      = false
+  trackVisible = true
 
   attach(viewer) {
-    this.viewer = viewer
-    if (this.prim) {
-      viewer.scene.primitives.add(this.prim)
-      this._attached = true
-      this.prim.show = this.enabled && this.trackVisible
-    }
+    super.attach(viewer)
+    if (this.ribbon) this.ribbon.show = this.enabled && this.trackVisible
   }
 
-  detach() {
-    if (this.prim && this._attached) {
-      try { this.viewer.scene.primitives.remove(this.prim) } catch {}
-      this._attached = false
-    }
-    this.viewer = null
-  }
-
-  // Toggle whether tracers should be shown. Builds the primitive on
-  // first enable; subsequent toggles just flip the `.show` flag.
+  // Build the ribbon on first enable; subsequent toggles only flip
+  // the `.show` flag.
   setEnabled(v) {
     this.enabled = !!v
-    if (this.enabled && !this._ensure()) return
-    if (this.prim) this.prim.show = this.enabled && this.trackVisible
+    if (this.enabled && !this.ribbon) {
+      const built = buildTracesRibbon(this.flight, this.scales.climb)
+      if (built) this._replaceRibbon(built)
+    }
+    if (this.ribbon) this.ribbon.show = this.enabled && this.trackVisible
   }
 
   // Mirror the track's external visibility — when the track is hidden,
   // hide tracers too.
   setTrackVisible(v) {
     this.trackVisible = v
-    if (this.prim) this.prim.show = this.enabled && this.trackVisible
+    if (this.ribbon) this.ribbon.show = this.enabled && this.trackVisible
   }
 
-  // Rebuild the tracer primitive (used when the climb scale shifts).
-  // No-op when tracers are disabled or never built.
+  // Rebuild in place (used after a climb-scale shift). No-op when the
+  // ribbon was never built.
   rebuild() {
-    if (!this.prim) return
-    if (this.viewer && this._attached) {
-      try { this.viewer.scene.primitives.remove(this.prim) } catch {}
-      this._attached = false
-    }
-    this.prim = null
+    if (!this.ribbon) return
+    this._replaceRibbon(null)
     if (!this.enabled) return
-    if (!this._ensure()) return
-    if (this.prim) this.prim.show = this.enabled && this.trackVisible
-  }
-
-  setTrailTime(tWall) { setTrailTime(this.prim, tWall) }
-
-  setTrailParams(patch) {
-    this.trailOpts = updateTrailOpts(this.prim, this.trailOpts, patch)
-  }
-
-  _ensure() {
-    if (this.prim) return true
-    const prim = buildTracesPrimitive(this.flight, this.scales.climb)
-    if (!prim) return false
-    applyTrailOpts(prim, this.trailOpts)
-    this.prim = prim
-    if (this.viewer) {
-      this.viewer.scene.primitives.add(prim)
-      this._attached = true
-    }
-    return true
+    const built = buildTracesRibbon(this.flight, this.scales.climb)
+    if (built) this._replaceRibbon(built)
+    if (this.ribbon) this.ribbon.show = this.enabled && this.trackVisible
   }
 }

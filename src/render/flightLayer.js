@@ -13,14 +13,14 @@ import {BoundingSphere, Cartesian3, Color} from 'cesium'
 import {aggregateBounds, buildScale} from './colorScales.js'
 import {TrackLayer}                  from './layers/trackLayer.js'
 import {TracesLayer}                 from './layers/tracesLayer.js'
-import {makeThermalMarkersLayer}     from './layers/thermalMarkersLayer.js'
+import {ThermalMarkersLayer}         from './layers/thermalMarkersLayer.js'
 import {
-  makeThermalCylindersLayer, makeThermalCentersLayer,
+  ThermalCylindersLayer, ThermalCentersLayer,
 } from './layers/thermalColumnLayer.js'
-import {makeAnalysisLayer}           from './layers/analysisLayer.js'
-import {makeTaskLayer}               from './layers/taskLayer.js'
-import {makeRouteLayer}              from './layers/routeLayer.js'
-import {makeShadowLayer}             from './layers/shadowLayer.js'
+import {AnalysisLayer}               from './layers/analysisLayer.js'
+import {TaskLayer}                   from './layers/taskLayer.js'
+import {RouteLayer}                  from './layers/routeLayer.js'
+import {ShadowLayer}                 from './layers/shadowLayer.js'
 
 export {aggregateBounds, buildScale}
 
@@ -56,14 +56,14 @@ export class FlightLayer {
     // and metric-filter calls dispatch to whichever layer owns the
     // requested kind/group name.
     this.groups = {
-      thermals:         makeThermalMarkersLayer(),
-      glides:           makeAnalysisLayer({kind: 'glide', color: GLIDE_COLOR}),
-      dives:            makeAnalysisLayer({kind: 'dive',  color: DIVE_COLOR}),
-      thermalCylinders: makeThermalCylindersLayer(),
-      thermalCenters:   makeThermalCentersLayer(),
-      shadowWall:       makeShadowLayer(),
-      task:             makeTaskLayer(),
-      route:            makeRouteLayer(),
+      thermals:         new ThermalMarkersLayer(),
+      glides:           new AnalysisLayer('glide', GLIDE_COLOR),
+      dives:            new AnalysisLayer('dive',  DIVE_COLOR),
+      thermalCylinders: new ThermalCylindersLayer(),
+      thermalCenters:   new ThermalCentersLayer(),
+      shadowWall:       new ShadowLayer(),
+      task:             new TaskLayer(),
+      route:            new RouteLayer(),
     }
   }
 
