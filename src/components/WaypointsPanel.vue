@@ -147,7 +147,7 @@ export default {
 
 <template lang="pug">
 .waypoints-panel
-  .empty(v-if='!selectedFlight') {{ $t('Select a flight') }}
+  .empty(v-if='!selectedFlight') {{ $t('Select a track') }}
   .empty(v-else-if='!declaration') {{ $t('No task declared') }}
   .empty(v-else-if='!rows.length') {{ $t('No waypoints') }}
   template(v-else)

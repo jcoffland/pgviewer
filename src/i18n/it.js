@@ -53,6 +53,7 @@ export default {
   'Copy':                                 'Copia',
   'Copied':                               'Copiato',
   'Close':                                'Chiudi',
+  'Reset to defaults':                    'Ripristina predefiniti',
 
   // Coloring labels
   'Climb':                                'Salita',
@@ -113,7 +114,7 @@ export default {
   'Thermal':                              'Termica',
   'Glide':                                'Planata',
   'Dive':                                 'Picchiata',
-  'Select a flight':                      'Seleziona un volo',
+  'Select a track':                      'Seleziona una traccia',
   'No metrics detected':                  'Nessuna metrica rilevata',
 
   // Route + waypoints panels
@@ -255,6 +256,17 @@ export default {
 
   'share.tooLarge':        'pacchetto condiviso troppo grande',
   'share.expired':         'il file condiviso non è più disponibile (potrebbe essere scaduto)',
+
+  // Modale guida — mostrato al primo avvio quando non è caricato nulla.
+  'guide.tagline':         'Visualizzazione e analisi 3D di voli in parapendio.',
+  'guide.feat.load':       'Trascina file IGC qui o fai clic per scegliere.',
+  'guide.feat.compare':    'Confronta più voli fianco-a-fianco su un globo 3D con terreno.',
+  'guide.feat.altChart':   'Passa il cursore sul grafico delle quote per sincronizzare le posizioni dei piloti ovunque.',
+  'guide.feat.analysis':   'Esamina termiche, planate e picchiate nella scheda Analisi.',
+  'guide.feat.thermals':   'Cambia i modelli di nucleo termica con i tasti 1–9.',
+  'guide.feat.share':      'Condividi i voli caricati tramite un singolo URL.',
+  'guide.openAbout':       'Apri Informazioni in seguito per l\'elenco completo delle scorciatoie e i dettagli.',
+  'guide.author':          'Joseph Coffland',
 
   about: `
     <h4>Cos'è</h4>

@@ -22,7 +22,8 @@ export default {
     thermalModel:           String,
     availableThermalModels: {type: Array, default: () => []},
   },
-  emits: ['close', 'update:flightSort', 'update:mapType', 'update:thermalModel'],
+  emits: ['close', 'reset',
+          'update:flightSort', 'update:mapType', 'update:thermalModel'],
   data() {
     return {COLORINGS, MAP_PROVIDERS, MAP_PROVIDERS_LIST}
   },
@@ -143,6 +144,7 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
           | {{ i + 1 }}
 
   .modal-actions
+    button.reset(@click='$emit("reset")') {{ $t('Reset to defaults') }}
     button(@click='$emit("close")') {{ $t('Close') }}
 </template>
 
@@ -153,6 +155,9 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
     font-size 16px
     font-weight 600
     margin-bottom 4px
+
+  .modal-actions .reset
+    margin-right auto       // push to far left, Close stays at right
 
   .key
     font-family monospace

@@ -114,6 +114,17 @@ export default {
   'share.tooLarge':        'shared bundle too large',
   'share.expired':         'the shared file is no longer available (it may have expired)',
 
+  // Guide modal — shown on first load when nothing is loaded yet.
+  'guide.tagline':         '3D visualization and analysis of paragliding flights.',
+  'guide.feat.load':       'Drop IGC files here or click to choose.',
+  'guide.feat.compare':    'Compare multiple flights side-by-side on a 3D globe with terrain.',
+  'guide.feat.altChart':   'Hover the altitude chart to sync pilot positions everywhere.',
+  'guide.feat.analysis':   'Inspect thermals, glides, and dives in the Analysis tab.',
+  'guide.feat.thermals':   'Switch thermal-core models with the 1–9 keys.',
+  'guide.feat.share':      'Share loaded flights via a single URL.',
+  'guide.openAbout':       'Open About later for the full keyboard shortcut list and details.',
+  'guide.author':          'Joseph Coffland',
+
   // About dialog body. Plain HTML; rendered with v-html.
   about: `
     <h4>What it is</h4>

@@ -5,6 +5,7 @@ import ViewerArea        from './components/ViewerArea.vue'
 import BottomPanel       from './components/BottomPanel.vue'
 import TrackControls     from './components/TrackControls.vue'
 import AboutModal        from './components/modals/AboutModal.vue'
+import GuideModal        from './components/modals/GuideModal.vue'
 import SettingsModal     from './components/modals/SettingsModal.vue'
 import LoadingModal      from './components/modals/LoadingModal.vue'
 import ShareDialogModal  from './components/modals/ShareDialogModal.vue'
@@ -16,7 +17,8 @@ import {
 
 
 // Default values for the grouped state objects. Used by data() and by
-// localStorage-backed initialisation.
+// localStorage-backed initialisation. Also consumed by resetSettings()
+// (Settings dialog "Reset to defaults" button).
 const DEFAULT_DISPLAY = {
   shadow:         false,
   onlySelected:   true,
@@ -27,11 +29,16 @@ const DEFAULT_DISPLAY = {
   trailWindowS:   60,
 }
 
+const DEFAULT_COLORING = {primary: 'climb', scope: 'selected'}
+const DEFAULT_MAP_TYPE = 'satellite'
+const DEFAULT_FLIGHT_SORT = 'start'
+const DEFAULT_THERMAL_MODEL = 'flow'
+
 
 export default {
   components: {
     ViewerArea, BottomPanel, TrackControls,
-    AboutModal, SettingsModal, LoadingModal, ShareDialogModal,
+    AboutModal, GuideModal, SettingsModal, LoadingModal, ShareDialogModal,
   },
 
   data() {
@@ -43,7 +50,7 @@ export default {
     // below picks up subsequent changes for the viewer rebuild, toast,
     // and persistence.
     flightCollection.thermalModelName.value =
-      loadStr('pg-viewer-thermal-model', 'flow')
+      loadStr('pg-viewer-thermal-model', DEFAULT_THERMAL_MODEL)
 
     return {
       flightCollection,
@@ -52,6 +59,10 @@ export default {
       // related flags that are toggled together.
       ui: {
         aboutOpen:      false,
+        // Opened by bootstrap() when the page loads with no share-hash
+        // AND no flights restored from IndexedDB. Welcomes the user
+        // with a brief feature tour and a primary dropzone.
+        guideOpen:      false,
         settingsOpen:   false,
         // null | {state: 'uploading'} | {state: 'ok', url} | {state: 'error', msg}
         shareDialog:    null,
@@ -70,21 +81,21 @@ export default {
       },
 
       coloring: {
-        primary: loadStr('pg-viewer-primary-coloring', 'climb'),
-        scope:   loadStr('pg-viewer-coloring-scope',   'selected'),
+        primary: loadStr('pg-viewer-primary-coloring', DEFAULT_COLORING.primary),
+        scope:   loadStr('pg-viewer-coloring-scope',   DEFAULT_COLORING.scope),
       },
 
       // Flat top-level state — touched by many consumers; the .foo.bar
       // overhead would hurt more than help.
       mode2D:          false,
-      flightSort:      'start',
+      flightSort:      DEFAULT_FLIGHT_SORT,
       hoverTime:       null,    // unix seconds; chart→viewer cursor sync
       // Which 3D layer groups to show. Driven by the active bottom-
       // panel tab; BottomPanel emits @update:tab-layers when its tab
       // changes, with the initial value firing at mount.
       tabLayers:       {thermals: false, glides: false, dives: false,
                         route: false, waypoints: false},
-      mapType:         loadFromList('pg-viewer-map', 'satellite',
+      mapType:         loadFromList('pg-viewer-map', DEFAULT_MAP_TYPE,
                                     MAP_PROVIDERS_LIST),
 
       // Selected item index per layer kind; rows in the corresponding
@@ -181,6 +192,10 @@ export default {
       } else {
         await this.flightCollection.loadFromStore()
       }
+      // No share-bundle to load and nothing restored from IndexedDB —
+      // first-time visitor or empty store. Show the guide so they
+      // know how to get started.
+      if (!this.flights.length) this.ui.guideOpen = true
     },
 
 
@@ -206,6 +221,22 @@ export default {
     },
 
     dismissShareDialog() { this.ui.shareDialog = null },
+
+
+    // ---- settings reset ----
+
+    // Restore everything reachable from the Settings dialog to its
+    // factory defaults: display flags, coloring, map provider, sort
+    // order, thermal model. Watchers persist the new values to
+    // localStorage. Does not touch the loaded flight list, the camera,
+    // collapse states, or UI panels.
+    resetSettings() {
+      Object.assign(this.display, DEFAULT_DISPLAY)
+      Object.assign(this.coloring, DEFAULT_COLORING)
+      this.mapType    = DEFAULT_MAP_TYPE
+      this.flightSort = DEFAULT_FLIGHT_SORT
+      this.flightCollection.setThermalModel(DEFAULT_THERMAL_MODEL)
+    },
 
 
     // ---- viewer dispatch ----
@@ -303,7 +334,6 @@ export default {
       :coloring='coloring',
       :tab-layers='tabLayers',
       :hover-time='hoverTime',
-      :show-empty='!loadingShare',
       :mode2-d='mode2D',
       :map-type='mapType',
       @update:mode2-d='mode2D = $event',
@@ -334,6 +364,11 @@ export default {
     v-if='ui.aboutOpen',
     @close='ui.aboutOpen = false')
 
+  guide-modal(
+    v-if='ui.guideOpen',
+    @files='addFiles($event); ui.guideOpen = false',
+    @close='ui.guideOpen = false')
+
   settings-modal(
     v-if='ui.settingsOpen',
     :display='display',
@@ -343,6 +378,7 @@ export default {
     :thermal-model='flightCollection.thermalModelName.value',
     @update:thermal-model='flightCollection.setThermalModel($event)',
     :available-thermal-models='flightCollection.availableThermalModels()',
+    @reset='resetSettings',
     @close='ui.settingsOpen = false')
 
   loading-modal(

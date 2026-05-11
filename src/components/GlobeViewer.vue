@@ -103,7 +103,6 @@ export default {
     tabLayers:  {type: Object, required: true},
 
     hoverTime:  {type: Number, default: null},
-    showEmpty:  {type: Boolean, default: true},
     mode2D:     Boolean,
     mapType:    {type: String, default: 'satellite'},
   },
@@ -1230,7 +1229,6 @@ export default {
 
 <template lang="pug">
 .globe-viewer
-  .empty(v-if='showEmpty && !flights.length') {{ $t('noFlights.message') }}
   .container(ref='container')
 </template>
 
@@ -1244,16 +1242,4 @@ export default {
   .container
     position absolute
     inset 0
-
-  .empty
-    position absolute
-    inset 0
-    display flex
-    align-items center
-    justify-content center
-    color #ddd
-    font-size 22px
-    text-shadow 0 0 8px rgba(0, 0, 0, 0.95), 0 0 2px rgba(0, 0, 0, 0.95)
-    pointer-events none
-    z-index 2
 </style>

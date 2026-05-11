@@ -253,7 +253,7 @@ export default {
 
 <template lang="pug">
 .route-panel
-  .empty(v-if='!selectedFlight') {{ $t('Select a flight') }}
+  .empty(v-if='!selectedFlight') {{ $t('Select a track') }}
   .empty(v-else-if='!route') {{ $t('No scoring route') }}
   .empty(v-else-if='!rows.length') {{ $t('No turnpoints') }}
   template(v-else)

@@ -254,7 +254,6 @@ export default {
 <template lang="pug">
 .altitude-chart
   .body(@dblclick='$emit("zoom-to-fit")')
-    .empty(v-if='!flights.length') {{ $t('No flights loaded') }}
     .hover-table(v-if='selectedFlight')
       .hover-row(:title='$t("tip.fixTime")')
         span.k {{ $t('Time') }}

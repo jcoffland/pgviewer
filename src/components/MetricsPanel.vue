@@ -525,7 +525,7 @@ export default {
 
 <template lang="pug">
 .metrics-panel
-  .empty(v-if='!selectedFlight') {{ $t('Select a flight') }}
+  .empty(v-if='!selectedFlight') {{ $t('Select a track') }}
   .empty(v-else-if='!rows.length') {{ $t('No metrics detected') }}
   template(v-else)
     .list

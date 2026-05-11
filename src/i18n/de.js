@@ -53,6 +53,7 @@ export default {
   'Copy':                                 'Kopieren',
   'Copied':                               'Kopiert',
   'Close':                                'Schließen',
+  'Reset to defaults':                    'Auf Standard zurücksetzen',
 
   // Coloring labels
   'Climb':                                'Steigen',
@@ -113,7 +114,7 @@ export default {
   'Thermal':                              'Thermik',
   'Glide':                                'Gleitstrecke',
   'Dive':                                 'Sturz',
-  'Select a flight':                      'Flug auswählen',
+  'Select a track':                      'Track auswählen',
   'No metrics detected':                  'Keine Messwerte erkannt',
 
   // Route + waypoints panels
@@ -255,6 +256,17 @@ export default {
 
   'share.tooLarge':        'geteiltes Paket zu groß',
   'share.expired':         'die geteilte Datei ist nicht mehr verfügbar (möglicherweise abgelaufen)',
+
+  // Anleitungsdialog — wird beim ersten Öffnen ohne geladene Tracks angezeigt.
+  'guide.tagline':         '3D-Visualisierung und Auswertung von Gleitschirmflügen.',
+  'guide.feat.load':       'IGC-Dateien hier ablegen oder klicken zum Auswählen.',
+  'guide.feat.compare':    'Mehrere Flüge nebeneinander auf einem 3D-Globus mit Gelände vergleichen.',
+  'guide.feat.altChart':   'Im Höhendiagramm hovern, um die Pilotenpositionen überall zu synchronisieren.',
+  'guide.feat.analysis':   'Thermiken, Gleitstrecken und Sturzflüge im Tab "Auswertung" untersuchen.',
+  'guide.feat.thermals':   'Mit den Tasten 1–9 zwischen den Thermikmodellen wechseln.',
+  'guide.feat.share':      'Geladene Flüge per einzelner URL teilen.',
+  'guide.openAbout':       'Später "Über" öffnen für die vollständige Liste der Tastenkürzel und Details.',
+  'guide.author':          'Joseph Coffland',
 
   about: `
     <h4>Was es ist</h4>

@@ -53,6 +53,7 @@ export default {
   'Copy':                                 'Kopioi',
   'Copied':                               'Kopioitu',
   'Close':                                'Sulje',
+  'Reset to defaults':                    'Palauta oletukset',
 
   // Coloring labels
   'Climb':                                'Nousu',
@@ -113,7 +114,7 @@ export default {
   'Thermal':                              'Termiikki',
   'Glide':                                'Liito',
   'Dive':                                 'Syöksy',
-  'Select a flight':                      'Valitse lento',
+  'Select a track':                      'Valitse reitti',
   'No metrics detected':                  'Mittareita ei löytynyt',
 
   // Route + waypoints panels
@@ -255,6 +256,17 @@ export default {
 
   'share.tooLarge':        'jaettava paketti on liian suuri',
   'share.expired':         'jaettu tiedosto ei ole enää saatavilla (se on saattanut vanhentua)',
+
+  // Opasdialogi — näkyy ensimmäisellä käyttökerralla, kun lentoja ei ole ladattu.
+  'guide.tagline':         'Liitovarjolentojen 3D-visualisointi ja analyysi.',
+  'guide.feat.load':       'Pudota IGC-tiedostot tähän tai napsauta valitaksesi.',
+  'guide.feat.compare':    'Vertaa useita lentoja rinnakkain 3D-pallolla, jossa maasto.',
+  'guide.feat.altChart':   'Vie hiiri korkeuskaaviolle synkronoidaksesi lentäjien sijainnit kaikkialla.',
+  'guide.feat.analysis':   'Tarkastele termiikkejä, liitoja ja syöksyjä Analyysi-välilehdellä.',
+  'guide.feat.thermals':   'Vaihda termiikin ydinmallia näppäimillä 1–9.',
+  'guide.feat.share':      'Jaa ladatut lennot yksittäisellä URL:lla.',
+  'guide.openAbout':       'Avaa myöhemmin "Tietoja" nähdäksesi pikanäppäimet ja yksityiskohdat.',
+  'guide.author':          'Joseph Coffland',
 
   about: `
     <h4>Mikä tämä on</h4>
