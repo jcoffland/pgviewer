@@ -7,11 +7,10 @@
 // rebuilds the track sub-layer when the coloring choice changes.
 
 import {
-  Appearance, ArcType, BoundingSphere, Cartesian2, Cartesian3, Color,
+  Appearance, BoundingSphere, Cartesian2, Cartesian3, Color,
   ComponentDatatype, Entity, Geometry, GeometryAttribute, GeometryInstance,
-  HeightReference, HorizontalOrigin, LabelStyle, Material, Matrix4,
-  PolylineColorAppearance, PolylineCollection, PolylineGeometry, Primitive,
-  PrimitiveType, Transforms, VerticalOrigin,
+  HeightReference, HorizontalOrigin, LabelStyle, Matrix4,
+  PolylineCollection, Primitive, PrimitiveType, Transforms, VerticalOrigin,
 } from 'cesium'
 import {
   Bounds, Scale, ZeroCenteredScale,
@@ -20,6 +19,8 @@ import {
 } from '../igc/index.js'
 import {TURNPOINT_ICON, WAYPOINT_ICON, START_ICON, END_ICON}
   from '../igc/routeIcons.js'
+import {simpleLineEntity, ribbonPrimitive} from './lineRenderer.js'
+import {buildRibbon} from './lineData.js'
 
 
 const TRACK_WIDTH       = 2
@@ -28,14 +29,9 @@ const TASK_WIDTH        = 1
 const N_BUCKETS         = 32
 
 const SHADOW_FILL       = Color.fromCssColorString('#000000').withAlpha(0.3)
-const THERMAL_COLOR     = Color.fromCssColorString('#ff3333')
 const GLIDE_COLOR       = Color.fromCssColorString('#33ff33')
 const DIVE_COLOR        = Color.fromCssColorString('#3333ff')
 const TASK_COLOR        = Color.fromCssColorString('#ff33ff')
-
-
-const rgbaToCesium = ([r, g, b, a]) => new Color(r, g, b, a)
-const hexToCesium  = hex            => Color.fromCssColorString(hex)
 
 
 // Build a flat [lon, lat, ele, ...] degrees array from a track over the
@@ -108,332 +104,69 @@ const segmentValue = (track, key, i) => {
 }
 
 
-// ---------- track polyline collection ---------------------------------
-
-// One polyline per maximal run of consecutive segments sharing a color
-// bucket. Returns a PolylineCollection ready to add to scene.primitives.
-const buildTrackCollection = (flight, key, scale) => {
-  const coll  = new PolylineCollection()
-  const track = flight.track
-  const n     = track.lat.length
-  if (n < 2) return coll
-  const off = track.geoidOffset || 0
-
-  if (key == 'solid_color' || !scale) {
-    coll.add({
-      positions: cartesians(track, 0, n, off),
-      width:     TRACK_WIDTH,
-      material:  Material.fromType('Color',
-        {color: hexToCesium(flight.color)}),
-    })
-    return coll
-  }
-
-  // Discretize each segment to a color bucket, then group consecutive runs
-  // sharing the same bucket into a single polyline.
-  const buckets = new Array(n - 1)
-  for (let i = 0; i < buckets.length; i++)
-    buckets[i] = scale.discretize(segmentValue(track, key, i), N_BUCKETS)
-
-  // Pre-compute the 32 colors so we don't recompute per run.
-  const colors = []
-  for (let i = 0; i < N_BUCKETS; i++)
-    colors.push(rgbaToCesium(scale.gradient(i / (N_BUCKETS - 1))))
-
-  let runStart = 0
-  for (let i = 1; i <= buckets.length; i++) {
-    if (i == buckets.length || buckets[i] != buckets[runStart]) {
-      // run [runStart, i) covers indices [runStart, i] inclusive
-      coll.add({
-        positions: cartesians(track, runStart, i + 1, off),
-        width:     TRACK_WIDTH,
-        material:  Material.fromType('Color',
-          {color: colors[buckets[runStart]]}),
-      })
-      runStart = i
-    }
-  }
-  return coll
-}
 
 
-// ---------- trail-mode track primitive --------------------------------
+// ---------- track ribbon ----------------------------------------------
 //
-// A custom LINE_STRIP Primitive used when "Trail mode" is enabled.
-// Per-vertex attributes: position, color, time. The fragment shader
-// computes alpha from |time - currentTime| against a window with a
-// trapezoidal envelope (full opacity in the middle, linear fade at the
-// ends). Single uniform update per hover; no per-vertex CPU work.
-//
-// Time is stored as seconds relative to the track's first fix to keep
-// the values within Float32 precision.
-//
-// WebGL 2 / GLSL ES 3.00 (in/out, out_FragColor — same as the thermal
-// cylinder appearance).
+// One ribbon polyline for the whole track. Each fix gets a per-vertex
+// colour (from the active gradient) and time-relative-to-first-fix (for
+// trail-mode fade). World Cartesians are computed once via a batched
+// `fromDegreesArrayHeights`; everything else is pure JS until the
+// `ribbonPrimitive` adapter wraps it into a Cesium Primitive.
 
-// nextDelta: world-space (x, y, z) offset to the next fix; identical to
-// (next.position − this.position). Float32 is plenty since segments are
-// O(10–100 m) at most. The shader projects both endpoints to clip space,
-// computes the screen-space direction, and offsets `side` perpendicular
-// to it by half the line width in pixels — yielding triangulated thick
-// lines that always render at a constant pixel width regardless of zoom.
-const TRAIL_VS = `
-in vec3 position3DHigh;
-in vec3 position3DLow;
-in vec3 nextDelta;
-in vec4 color;
-in float trailTime;
-in float side;
-in float batchId;
-
-out vec4 v_color;
-out float v_time;
-out float v_side;
-
-const float HALF_WIDTH_PX = 1.5;
-
-void main() {
-  vec4 p0   = czm_computePosition();
-  vec4 p1   = p0 + vec4(nextDelta, 0.0);   // delta in eye-relative world
-  vec4 cs0  = czm_modelViewProjectionRelativeToEye * p0;
-  vec4 cs1  = czm_modelViewProjectionRelativeToEye * p1;
-
-  vec2 vp   = czm_viewport.zw;             // viewport (width, height) px
-  vec2 ndc0 = cs0.xy / cs0.w;
-  vec2 ndc1 = cs1.xy / cs1.w;
-  vec2 dirPx = (ndc1 - ndc0) * 0.5 * vp;
-  float len  = length(dirPx);
-  vec2 dirN  = (len > 1e-6) ? (dirPx / len) : vec2(1.0, 0.0);
-  vec2 nrmPx = vec2(-dirN.y, dirN.x) * side * HALF_WIDTH_PX;
-  vec2 nrmNdc = nrmPx / vp * 2.0;
-  v_side = side;
-
-  cs0.xy += nrmNdc * cs0.w;
-
-  v_color = color;
-  v_time  = trailTime;
-  gl_Position = cs0;
-}
-`
-
-// trailEnabled: 0 → all fixes full-opacity (renderer doubles as the
-// non-trail track view). 1 → tent-window time fade.
-// AA: |v_side| interpolates from 0 (line center) to 1 (edge); fwidth
-// gives the screen-space derivative, so the edge fade is exactly 1 px
-// wide regardless of line thickness.
-const TRAIL_FS = `
-in vec4 v_color;
-in float v_time;
-in float v_side;
-
-uniform float currentTime;
-uniform float windowS;
-uniform float fadeFrac;
-uniform float trailEnabled;
-
-void main() {
-  float alpha = 1.0;
-  if (trailEnabled > 0.5) {
-    float dt = currentTime - v_time;
-    if (dt > windowS || dt < 0.0) discard;
-    float fadeStart = windowS * (1.0 - fadeFrac);
-    if (dt > fadeStart && fadeFrac > 0.0)
-      alpha = (windowS - dt) / max(windowS * fadeFrac, 1e-6);
-  }
-  float aa = fwidth(v_side);
-  alpha *= 1.0 - smoothstep(1.0 - aa, 1.0, abs(v_side));
-  out_FragColor = vec4(v_color.rgb, v_color.a * alpha);
-}
-`
-
-
-// Build a Primitive whose Material carries the trail uniforms. Cesium's
-// Material fabric system normally suffixes uniform names with a per-
-// material id (currentTime → currentTime_42) so multiple materials can
-// share one shader program. Our custom FS references the bare names, so
-// we override the internal `_uniforms` map after construction with
-// unsuffixed getter functions. Reads still go through `mat.uniforms.X`
-// for the host-side update path, but Cesium's draw-command uniform map
-// (which iterates `_uniforms`) will see the raw names.
-const buildTrailMaterial = () => {
-  const mat = new Material({
-    fabric: {
-      type: 'PgvTrailMaterial',
-      uniforms: {
-        currentTime:  0,
-        windowS:      60,
-        fadeFrac:     0.25,
-        trailEnabled: 0,
-      },
-      source: 'czm_material czm_getMaterial(czm_materialInput m) ' +
-              '{ return czm_getDefaultMaterial(m); }',
-    },
-    translucent: true,
-  })
-  const u = mat.uniforms
-  mat._uniforms = {
-    currentTime:  () => u.currentTime,
-    windowS:      () => u.windowS,
-    fadeFrac:     () => u.fadeFrac,
-    trailEnabled: () => u.trailEnabled,
-  }
-  return mat
-}
-
-
-const buildTrailAppearance = material => new Appearance({
-  material,
-  vertexShaderSource:   TRAIL_VS,
-  fragmentShaderSource: TRAIL_FS,
-  translucent:          true,
-  closed:               false,
-  renderState:          Appearance.getDefaultRenderState(true, false, undefined),
-})
-
-
-// Per fix, emit two vertices (side=-1 left, side=+1 right) carrying the
-// position, direction-to-next-fix, color, and time. Triangles connect
-// consecutive fix-pairs into ribbons. The vertex shader handles screen-
-// space expansion to a fixed pixel width.
-const buildTrailGeometry = (flight, key, scale) => {
-  const track = flight.track
-  const n     = track.lat.length
-  if (n < 2) {
-    // Degenerate single-fix case: still emit something sane.
-    return new Geometry({
-      attributes: {position: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.DOUBLE,
-        componentsPerAttribute: 3, values: new Float64Array(3)})},
-      indices:        new Uint32Array(0),
-      primitiveType:  PrimitiveType.TRIANGLES,
-      boundingSphere: new BoundingSphere(),
-    })
-  }
-  const off = track.geoidOffset || 0
-  const t0  = track.t[0]
-
-  // Batch-convert lat/lon/ele to Cartesian world positions (1 call vs N).
-  const flat = new Array(n * 3)
-  for (let i = 0; i < n; i++) {
-    flat[i * 3    ] = track.lon[i] * 180 / Math.PI
-    flat[i * 3 + 1] = track.lat[i] * 180 / Math.PI
-    flat[i * 3 + 2] = track.ele[i] + off
-  }
-  const carts = Cartesian3.fromDegreesArrayHeights(flat)
-
-  // Per-fix color in [0, 1] floats.
-  const fixCol = new Float32Array(n * 4)
-  if (key == 'solid_color' || !scale) {
-    const c = Color.fromCssColorString(flight.color)
-    for (let i = 0; i < n; i++) {
-      fixCol[i * 4    ] = c.red
-      fixCol[i * 4 + 1] = c.green
-      fixCol[i * 4 + 2] = c.blue
-      fixCol[i * 4 + 3] = c.alpha
-    }
-  } else {
-    for (let i = 0; i < n; i++) {
-      const segIdx = i < n - 1 ? i : n - 2
-      const v   = segmentValue(track, key, segIdx)
-      const di  = scale.discretize(v, N_BUCKETS)
-      const c   = scale.gradient(di / (N_BUCKETS - 1))
-      fixCol[i * 4    ] = c[0]
-      fixCol[i * 4 + 1] = c[1]
-      fixCol[i * 4 + 2] = c[2]
-      fixCol[i * 4 + 3] = c[3]
-    }
-  }
-
-  // 2 vertices per fix: (left, right). Total 2n vertices.
-  const V = 2 * n
-  const pos  = new Float64Array(V * 3)
-  const nxt  = new Float32Array(V * 3)
-  const col  = new Float32Array(V * 4)
-  const tim  = new Float32Array(V)
-  const sde  = new Float32Array(V)
-
-  for (let i = 0; i < n; i++) {
-    const c   = carts[i]
-    const j   = i < n - 1 ? i + 1 : i - 1     // last fix borrows prev dir
-    const cn  = carts[j]
-    const dx  = (i < n - 1 ? +1 : -1) * (cn.x - c.x)
-    const dy  = (i < n - 1 ? +1 : -1) * (cn.y - c.y)
-    const dz  = (i < n - 1 ? +1 : -1) * (cn.z - c.z)
-    const t   = track.t[i] - t0
-    for (let k = 0; k < 2; k++) {
-      const v = i * 2 + k
-      pos[v * 3    ] = c.x; pos[v * 3 + 1] = c.y; pos[v * 3 + 2] = c.z
-      nxt[v * 3    ] = dx;  nxt[v * 3 + 1] = dy;  nxt[v * 3 + 2] = dz
-      col[v * 4    ] = fixCol[i * 4    ]
-      col[v * 4 + 1] = fixCol[i * 4 + 1]
-      col[v * 4 + 2] = fixCol[i * 4 + 2]
-      col[v * 4 + 3] = fixCol[i * 4 + 3]
-      tim[v] = t
-      sde[v] = k == 0 ? -1 : 1
-    }
-  }
-
-  // 2 triangles per consecutive fix pair: (a, b, c) and (b, d, c)
-  // where a = left[i], b = right[i], c = left[i+1], d = right[i+1]
-  const idx = new Uint32Array(6 * (n - 1))
-  let ii = 0
-  for (let i = 0; i < n - 1; i++) {
-    const a = i * 2,  b = a + 1
-    const c = a + 2,  d = c + 1
-    idx[ii++] = a; idx[ii++] = b; idx[ii++] = c
-    idx[ii++] = b; idx[ii++] = d; idx[ii++] = c
-  }
-
-  return new Geometry({
-    attributes: {
-      position: new GeometryAttribute({
-        componentDatatype:      ComponentDatatype.DOUBLE,
-        componentsPerAttribute: 3,
-        values:                 pos,
-      }),
-      nextDelta: new GeometryAttribute({
-        componentDatatype:      ComponentDatatype.FLOAT,
-        componentsPerAttribute: 3,
-        values:                 nxt,
-      }),
-      color: new GeometryAttribute({
-        componentDatatype:      ComponentDatatype.FLOAT,
-        componentsPerAttribute: 4,
-        values:                 col,
-      }),
-      trailTime: new GeometryAttribute({
-        componentDatatype:      ComponentDatatype.FLOAT,
-        componentsPerAttribute: 1,
-        values:                 tim,
-      }),
-      side: new GeometryAttribute({
-        componentDatatype:      ComponentDatatype.FLOAT,
-        componentsPerAttribute: 1,
-        values:                 sde,
-      }),
-    },
-    indices:        idx,
-    primitiveType:  PrimitiveType.TRIANGLES,
-    boundingSphere: BoundingSphere.fromVertices(pos),
-  })
-}
-
-
-// Build the Primitive. The returned object exposes its material so the
-// caller can update currentTime / windowS / fadeFrac as the user hovers.
 const buildTrailPrimitive = (flight, key, scale) => {
   const track = flight.track
-  const t0    = track.t[0]
-  const geom  = buildTrailGeometry(flight, key, scale)
-  const material   = buildTrailMaterial()
-  const appearance = buildTrailAppearance(material)
-  const prim = new Primitive({
-    geometryInstances: new GeometryInstance({geometry: geom}),
-    appearance,
-    asynchronous: false,
-  })
-  prim._pgvTrailMaterial = material
-  prim._pgvTrailT0       = t0
+  const n     = track.lat.length
+  const t0    = n ? track.t[0] : 0
+  const off   = track.geoidOffset || 0
+
+  // Per-fix positions, colours, times. Degenerate (n < 2) tracks emit an
+  // empty ribbon below — `buildRibbon` produces zero indices when given
+  // a single-point polyline, so the primitive renders nothing.
+  const positions = new Float64Array(n * 3)
+  const colors    = new Float32Array(n * 4)
+  const times     = new Float32Array(n)
+
+  if (n >= 1) {
+    const flat = new Array(n * 3)
+    for (let i = 0; i < n; i++) {
+      flat[i * 3    ] = track.lon[i] * 180 / Math.PI
+      flat[i * 3 + 1] = track.lat[i] * 180 / Math.PI
+      flat[i * 3 + 2] = track.ele[i] + off
+    }
+    const carts = Cartesian3.fromDegreesArrayHeights(flat)
+    for (let i = 0; i < n; i++) {
+      positions[i * 3    ] = carts[i].x
+      positions[i * 3 + 1] = carts[i].y
+      positions[i * 3 + 2] = carts[i].z
+      times[i] = track.t[i] - t0
+    }
+
+    if (key == 'solid_color' || !scale) {
+      const c = Color.fromCssColorString(flight.color)
+      for (let i = 0; i < n; i++) {
+        colors[i * 4    ] = c.red
+        colors[i * 4 + 1] = c.green
+        colors[i * 4 + 2] = c.blue
+        colors[i * 4 + 3] = c.alpha
+      }
+    } else {
+      for (let i = 0; i < n; i++) {
+        const segIdx = i < n - 1 ? i : n - 2
+        const v   = segmentValue(track, key, segIdx)
+        const di  = scale.discretize(v, N_BUCKETS)
+        const c   = scale.gradient(di / (N_BUCKETS - 1))
+        colors[i * 4    ] = c[0]
+        colors[i * 4 + 1] = c[1]
+        colors[i * 4 + 2] = c[2]
+        colors[i * 4 + 3] = c[3]
+      }
+    }
+  }
+
+  const ribbonData = buildRibbon([{positions, colors, times, dts: null}])
+  const prim = ribbonPrimitive(ribbonData, {halfWidthPx: 1.5})
+  prim._pgvRibbonT0 = t0
   return prim
 }
 
@@ -441,344 +174,163 @@ const buildTrailPrimitive = (flight, key, scale) => {
 // ---------- thermal-traces (Lagrangian parcel projections) ------------
 //
 // One tracer per qualifying fix inside any track.thermals[] segment: a
-// straight line through (origin lat/lon/alt, t_origin), projected forward
-// and backward by the local wind (horizontally) and the fix's own netto
-// climb rate W (vertically). The line spans 2N+1 altitude steps of
-// STEP_ALT meters; alpha fades linearly over a ±TIME_HORIZON time window.
+// curved line through (origin lat/lon/alt, t_origin), projected forward
+// and backward by per-altitude-band wind (horizontally) and the fix's
+// own netto climb rate W (vertically). The line spans 2N+1 altitude
+// steps of STEP_ALT meters; alpha fades linearly over a ±TIME_HORIZON
+// time window.
 //
-// All trajectory geometry is computed in the vertex shader. Per-vertex
-// attributes carry the origin position (split into Cesium high/low),
-// the local ENU basis, wind, W, color, origin time, and stepIdx; only
-// stepIdx and side vary within a tracer's vertices.
+// The cumulative horizontal drift at each step is CPU-baked from the
+// segment's altitude-sorted per-fix winds (same approach as parband's
+// band-wind interpolation), so a tracer that crosses a wind-shear layer
+// curves accordingly. Per-vertex `drift` and `driftNext` attributes
+// carry the precomputed offsets; the shader just adds them to the
+// origin position and computes screen-space line widening.
 //
 // Trail-mode reuses the same uniforms as the track ribbon — when on,
 // fixes whose origin time is outside [currentTime − windowS, currentTime]
 // are discarded, so tracers fade in as the scrubber reaches each origin.
 
-const TRACES_HALF_WIDTH_PX  = 0.75  // thinner than the track (1.5)
-const TRACES_STEP_ALT_M     = 25    // matches BAND_HEIGHT
-const TRACES_N_STEPS        = 24    // ±12 steps → ±300 m vertical envelope
-const TRACES_TIME_HORIZON_S = 120
+const TRACES_HALF_WIDTH_PX   = 1
+const TRACES_STEP_ALT_M      = 25    // matches BAND_HEIGHT
+const TRACES_N_STEPS         = 24    // ±12 steps → ±300 m vertical envelope
+const TRACES_TIME_HORIZON_S  = 120
 const TRACES_NETTO_THRESHOLD = 0.25
 const TRACES_SINK_CONST      = 1.5
 
-const TRACES_VS = `
-in vec3 position3DHigh;
-in vec3 position3DLow;
-in vec3 east;
-in vec3 north;
-in vec3 up;
-in vec2 wind;
-in float W;
-in vec4 color;
-in float originTime;
-in float stepIdx;
-in float side;
-in float batchId;
-
-out vec4 v_color;
-out float v_dt;
-out float v_originTime;
-out float v_side;
-
-const float HALF_WIDTH_PX = ${TRACES_HALF_WIDTH_PX};
-const float STEP_ALT      = ${TRACES_STEP_ALT_M}.0;
-
-void main() {
-  // Trajectory offset for this step (signed altitude * basis).
-  float dAlt = stepIdx * STEP_ALT;
-  float dt   = dAlt / W;
-  vec3 offset = east * (wind.x * dt) + north * (wind.y * dt) + up * dAlt;
-
-  // Origin in eye-relative space, then translate.
-  vec4 p0 = czm_computePosition() + vec4(offset, 0.0);
-
-  // One step further along the trajectory, for screen-space line widening.
-  float dAlt1 = (stepIdx + 1.0) * STEP_ALT;
-  float dt1   = dAlt1 / W;
-  vec3 offset1 = east * (wind.x * dt1) + north * (wind.y * dt1) + up * dAlt1;
-  vec4 p1 = czm_computePosition() + vec4(offset1, 0.0);
-
-  vec4 cs0 = czm_modelViewProjectionRelativeToEye * p0;
-  vec4 cs1 = czm_modelViewProjectionRelativeToEye * p1;
-
-  vec2 vp   = czm_viewport.zw;
-  vec2 ndc0 = cs0.xy / cs0.w;
-  vec2 ndc1 = cs1.xy / cs1.w;
-  vec2 dirPx = (ndc1 - ndc0) * 0.5 * vp;
-  float len  = length(dirPx);
-  vec2 dirN  = (len > 1e-6) ? (dirPx / len) : vec2(1.0, 0.0);
-  vec2 nrmPx = vec2(-dirN.y, dirN.x) * side * HALF_WIDTH_PX;
-  vec2 nrmNdc = nrmPx / vp * 2.0;
-
-  cs0.xy += nrmNdc * cs0.w;
-
-  v_color      = color;
-  v_dt         = dt;
-  v_originTime = originTime;
-  v_side       = side;
-  gl_Position  = cs0;
+// Build an altitude→wind lookup for one thermal segment. Collects every
+// per-fix (alt, windX, windY) inside [a, b], sorts by altitude, and
+// returns a function that linearly interpolates between samples
+// (clamped at the boundaries). Matches parband's band-wind interpolation
+// so the visualised trace shape agrees with what the core estimator uses.
+const buildSegmentBandWind = (track, a, b) => {
+  const altWind = []
+  for (let i = a; i <= b; i++) {
+    const z = track.ele[i], wx = track.windX[i], wy = track.windY[i]
+    if (!Number.isFinite(z) || !Number.isFinite(wx) || !Number.isFinite(wy)) continue
+    altWind.push({z, wx, wy})
+  }
+  if (!altWind.length) return null
+  altWind.sort((p, q) => p.z - q.z)
+  const n = altWind.length
+  return z => {
+    if (z <= altWind[0].z)     return [altWind[0].wx,     altWind[0].wy]
+    if (z >= altWind[n - 1].z) return [altWind[n - 1].wx, altWind[n - 1].wy]
+    let lo = 0, hi = n - 1
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      if (altWind[mid].z <= z) lo = mid; else hi = mid
+    }
+    const f = (z - altWind[lo].z) / (altWind[hi].z - altWind[lo].z)
+    return [altWind[lo].wx * (1 - f) + altWind[hi].wx * f,
+            altWind[lo].wy * (1 - f) + altWind[hi].wy * f]
+  }
 }
-`
 
-const TRACES_FS = `
-in vec4 v_color;
-in float v_dt;
-in float v_originTime;
-in float v_side;
 
-uniform float currentTime;
-uniform float windowS;
-uniform float fadeFrac;
-uniform float trailEnabled;
+// Bake one tracer into a polyline. Returns
+//   {positions: Float64(3·P), colors: Float32(4·P),
+//    times: Float32(P), dts: Float32(P), tOrigin}
+// where P = 2N+1 and each step's world Cartesian is origin + ENU basis ×
+// (drift_east, drift_north, dAlt). dts holds the signed time-from-origin
+// for the confidence fade in the fragment shader.
+const buildTracerPolyline = (
+  windAt, lat, lon, ele, t, W, color, N, STEP, mat,
+) => {
+  const cart = Cartesian3.fromDegrees(
+    lon * 180 / Math.PI, lat * 180 / Math.PI, ele)
+  Transforms.eastNorthUpToFixedFrame(cart, undefined, mat)
+  // Cesium Matrix4 is column-major: east = col 0, north = col 1, up = col 2.
+  const eX = mat[0], eY = mat[1], eZ = mat[2]
+  const nX = mat[4], nY = mat[5], nZ = mat[6]
+  const uX = mat[8], uY = mat[9], uZ = mat[10]
 
-const float TIME_HORIZON = ${TRACES_TIME_HORIZON_S}.0;
+  const P = 2 * N + 1
+  const positions = new Float64Array(P * 3)
+  const colors    = new Float32Array(P * 4)
+  const times     = new Float32Array(P)
+  const dts       = new Float32Array(P)
 
-void main() {
-  // Linear confidence fade with |dt|.
-  float confAlpha = max(0.0, 1.0 - abs(v_dt) / TIME_HORIZON);
-  if (confAlpha <= 0.0) discard;
-
-  // Trail-mode origin-time fade (matches track ribbon's fragment shader).
-  float trailAlpha = 1.0;
-  if (trailEnabled > 0.5) {
-    float dtOrigin = currentTime - v_originTime;
-    if (dtOrigin > windowS || dtOrigin < 0.0) discard;
-    float fadeStart = windowS * (1.0 - fadeFrac);
-    if (dtOrigin > fadeStart && fadeFrac > 0.0)
-      trailAlpha = (windowS - dtOrigin) / max(windowS * fadeFrac, 1e-6);
+  // Pre-compute cumulative drift (midpoint integration of wind(z)/W).
+  // driftE[k] / driftN[k] correspond to signed step (k − N).
+  const driftE = new Float64Array(P)
+  const driftN = new Float64Array(P)
+  let cumE = 0, cumN = 0
+  for (let s = 1; s <= N; s++) {
+    const [wx, wy] = windAt(ele + (s - 0.5) * STEP)
+    cumE += wx * (STEP / W); cumN += wy * (STEP / W)
+    driftE[N + s] = cumE; driftN[N + s] = cumN
+  }
+  cumE = 0; cumN = 0
+  for (let s = 1; s <= N; s++) {
+    const [wx, wy] = windAt(ele - (s - 0.5) * STEP)
+    cumE -= wx * (STEP / W); cumN -= wy * (STEP / W)
+    driftE[N - s] = cumE; driftN[N - s] = cumN
   }
 
-  float aa = fwidth(v_side);
-  float aaAlpha = 1.0 - smoothstep(1.0 - aa, 1.0, abs(v_side));
-  out_FragColor = vec4(v_color.rgb,
-                       v_color.a * confAlpha * trailAlpha * aaAlpha);
-}
-`
-
-
-const buildTracesMaterial = () => {
-  const mat = new Material({
-    fabric: {
-      type: 'PgvTracesMaterial',
-      uniforms: {
-        currentTime:  0,
-        windowS:      60,
-        fadeFrac:     0.25,
-        trailEnabled: 0,
-      },
-      source: 'czm_material czm_getMaterial(czm_materialInput m) ' +
-              '{ return czm_getDefaultMaterial(m); }',
-    },
-    translucent: true,
-  })
-  const u = mat.uniforms
-  mat._uniforms = {
-    currentTime:  () => u.currentTime,
-    windowS:      () => u.windowS,
-    fadeFrac:     () => u.fadeFrac,
-    trailEnabled: () => u.trailEnabled,
+  for (let k = 0; k < P; k++) {
+    const s    = k - N
+    const dAlt = s * STEP
+    const dE   = driftE[k], dN = driftN[k]
+    positions[k * 3    ] = cart.x + eX * dE + nX * dN + uX * dAlt
+    positions[k * 3 + 1] = cart.y + eY * dE + nY * dN + uY * dAlt
+    positions[k * 3 + 2] = cart.z + eZ * dE + nZ * dN + uZ * dAlt
+    colors   [k * 4    ] = color[0]
+    colors   [k * 4 + 1] = color[1]
+    colors   [k * 4 + 2] = color[2]
+    colors   [k * 4 + 3] = color[3]
+    times    [k] = t
+    dts      [k] = dAlt / W
   }
-  return mat
+  return {positions, colors, times, dts, tOrigin: t}
 }
 
 
-const buildTracesAppearance = material => new Appearance({
-  material,
-  vertexShaderSource:   TRACES_VS,
-  fragmentShaderSource: TRACES_FS,
-  translucent:          true,
-  closed:               false,
-  renderState:          Appearance.getDefaultRenderState(true, false, undefined),
-})
-
-
-// Build per-tracer Geometry: 2*(2N+1) vertices per tracer, sorted by
-// origin time so trail-mode/scrub filtering can clip a prefix. Returns
-// null when the flight has no qualifying tracers.
-const buildTracesGeometry = (flight, scale) => {
+// Returns a Primitive or null if the flight has no qualifying tracers.
+const buildTracesPrimitive = (flight, scale) => {
   const track = flight.track
   if (!track.thermals || !track.thermals.length) return null
   if (!track.windX) return null
 
   const off = track.geoidOffset || 0
   const t0  = track.t[0]
+  const N   = TRACES_N_STEPS
+  const STEP = TRACES_STEP_ALT_M
+  const mat  = new Matrix4()
 
-  // Collect tracer origin records first so we can sort by time.
-  const origs = []
+  const polylines = []
   for (const seg of track.thermals) {
     const [a, b] = seg
+    const windAt = buildSegmentBandWind(track, a, b)
+    if (!windAt) continue
     for (let i = a; i <= b; i++) {
       const climb = track.climb[i]
-      const wx    = track.windX[i]
-      const wy    = track.windY[i]
       if (!Number.isFinite(climb)) continue
-      if (!Number.isFinite(wx) || !Number.isFinite(wy)) continue
       const W = climb + TRACES_SINK_CONST
       if (W < TRACES_NETTO_THRESHOLD) continue
       const lat = track.lat[i], lon = track.lon[i], ele = track.ele[i]
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(ele))
         continue
-      let r = 1, g = 1, b2 = 1, a2 = 1
+      let color = [1, 1, 1, 1]
       if (scale) {
         const di = scale.discretize(climb, N_BUCKETS)
-        const c  = scale.gradient(di / (N_BUCKETS - 1))
-        r = c[0]; g = c[1]; b2 = c[2]; a2 = c[3]
+        color    = scale.gradient(di / (N_BUCKETS - 1))
       }
-      origs.push({lat, lon, ele: ele + off, t: track.t[i] - t0,
-                  W, wx, wy, r, g, b: b2, a: a2})
+      polylines.push(buildTracerPolyline(
+        windAt, lat, lon, ele + off, track.t[i] - t0, W, color, N, STEP, mat))
     }
   }
-  if (!origs.length) return null
-  origs.sort((p, q) => p.t - q.t)
+  if (!polylines.length) return null
 
-  const T = origs.length
-  const N = TRACES_N_STEPS
-  const STEPS = 2 * N + 1
-  const VPT   = STEPS * 2                 // vertices per tracer (left/right per step)
-  const V     = T * VPT
+  // Sort by origin time so trail-mode/scrub filtering on currentTime
+  // clips a prefix of tracers cleanly.
+  polylines.sort((p, q) => p.tOrigin - q.tOrigin)
 
-  // Batch lat/lon/ele → Cartesian once.
-  const flat = new Array(T * 3)
-  for (let i = 0; i < T; i++) {
-    flat[i * 3    ] = origs[i].lon * 180 / Math.PI
-    flat[i * 3 + 1] = origs[i].lat * 180 / Math.PI
-    flat[i * 3 + 2] = origs[i].ele
-  }
-  const carts = Cartesian3.fromDegreesArrayHeights(flat)
-
-  const pos    = new Float64Array(V * 3)
-  const eastA  = new Float32Array(V * 3)
-  const northA = new Float32Array(V * 3)
-  const upA    = new Float32Array(V * 3)
-  const windA  = new Float32Array(V * 2)
-  const Warr   = new Float32Array(V)
-  const colA   = new Float32Array(V * 4)
-  const otim   = new Float32Array(V)
-  const sidx   = new Float32Array(V)
-  const sde    = new Float32Array(V)
-
-  // Reusable Matrix4 holder for the ENU basis at each origin.
-  const mat = new Matrix4()
-
-  for (let i = 0; i < T; i++) {
-    const o    = origs[i]
-    const cart = carts[i]
-    Transforms.eastNorthUpToFixedFrame(cart, undefined, mat)
-    // Cesium Matrix4 is column-major: east = col 0, north = col 1, up = col 2.
-    const eX = mat[0], eY = mat[1], eZ = mat[2]
-    const nX = mat[4], nY = mat[5], nZ = mat[6]
-    const uX = mat[8], uY = mat[9], uZ = mat[10]
-
-    const base = i * VPT
-    for (let s = -N; s <= N; s++) {
-      for (let k = 0; k < 2; k++) {
-        const v = base + (s + N) * 2 + k
-        pos   [v * 3    ] = cart.x
-        pos   [v * 3 + 1] = cart.y
-        pos   [v * 3 + 2] = cart.z
-        eastA [v * 3    ] = eX
-        eastA [v * 3 + 1] = eY
-        eastA [v * 3 + 2] = eZ
-        northA[v * 3    ] = nX
-        northA[v * 3 + 1] = nY
-        northA[v * 3 + 2] = nZ
-        upA   [v * 3    ] = uX
-        upA   [v * 3 + 1] = uY
-        upA   [v * 3 + 2] = uZ
-        windA [v * 2    ] = o.wx
-        windA [v * 2 + 1] = o.wy
-        Warr  [v]         = o.W
-        colA  [v * 4    ] = o.r
-        colA  [v * 4 + 1] = o.g
-        colA  [v * 4 + 2] = o.b
-        colA  [v * 4 + 3] = o.a
-        otim  [v]         = o.t
-        sidx  [v]         = s
-        sde   [v]         = k == 0 ? -1 : 1
-      }
-    }
-  }
-
-  // Two triangles per consecutive step pair, T tracers.
-  const numIdx = T * (2 * N) * 6
-  const idx = new Uint32Array(numIdx)
-  let ii = 0
-  for (let i = 0; i < T; i++) {
-    const base = i * VPT
-    for (let s = 0; s < 2 * N; s++) {
-      const a = base + s * 2,  b = a + 1
-      const c = a + 2,         d = c + 1
-      idx[ii++] = a; idx[ii++] = b; idx[ii++] = c
-      idx[ii++] = b; idx[ii++] = d; idx[ii++] = c
-    }
-  }
-
-  const geom = new Geometry({
-    attributes: {
-      position: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.DOUBLE,
-        componentsPerAttribute: 3, values: pos,
-      }),
-      east: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 3, values: eastA,
-      }),
-      north: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 3, values: northA,
-      }),
-      up: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 3, values: upA,
-      }),
-      wind: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 2, values: windA,
-      }),
-      W: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 1, values: Warr,
-      }),
-      color: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 4, values: colA,
-      }),
-      originTime: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 1, values: otim,
-      }),
-      stepIdx: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 1, values: sidx,
-      }),
-      side: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 1, values: sde,
-      }),
-    },
-    indices:        idx,
-    primitiveType:  PrimitiveType.TRIANGLES,
-    boundingSphere: BoundingSphere.fromVertices(pos),
-  })
-  return geom
-}
-
-
-// Returns a Primitive or null if the flight has no qualifying tracers.
-const buildTracesPrimitive = (flight, scale) => {
-  const geom = buildTracesGeometry(flight, scale)
-  if (!geom) return null
-  const t0         = flight.track.t[0]
-  const material   = buildTracesMaterial()
-  const appearance = buildTracesAppearance(material)
-  const prim = new Primitive({
-    geometryInstances: new GeometryInstance({geometry: geom}),
-    appearance,
-    asynchronous: false,
-  })
-  prim._pgvTracesMaterial = material
-  prim._pgvTracesT0       = t0
+  const ribbonData = buildRibbon(polylines)
+  const prim = ribbonPrimitive(
+    ribbonData, {halfWidthPx: TRACES_HALF_WIDTH_PX,
+                 timeHorizon: TRACES_TIME_HORIZON_S})
+  prim._pgvRibbonT0 = t0
   return prim
 }
 
@@ -877,8 +429,11 @@ const applyAnalysisColors = (byIndex, baseColor, selectedIdx) => {
 // a private `_role` for color mutation.
 const THERMAL_LINE_BLACK     = Color.fromCssColorString('#000000')
 const THERMAL_LINE_WHITE     = Color.WHITE
-const CENTER_LINE_WIDTH      = 5
-const ENDPOINT_DOT_PIXEL_SIZE = 8
+// World-space half-width of the centerline ribbon, in metres. The
+// surrounding cylinder is ~200–500 m wide, so a ~2 m tube reads as a
+// fine line at close range and stays proportionate when zoomed out.
+const CENTER_LINE_HALF_WIDTH_M = 10
+const ENDPOINT_DOT_PIXEL_SIZE  = 8
 // Subtract this from a thermal's estimated air velocity (W) before
 // looking it up in the climb-color scale. The track-side climb scale
 // is calibrated on the pilot's GPS climb rate, which lags the air's
@@ -894,14 +449,11 @@ const THERMAL_COLOR_OFFSET   = 1.5
 // Returns {flat, byIndex}. `flat` is the array the FlightLayer adds to
 // viewer.entities (in build order). `byIndex[s]` is the entities for
 // thermal s, used by applyThermalColors to mutate colors in place.
-const buildThermalLines = (flight, scales) => {
+const buildThermalLines = flight => {
   const t = flight.track
   const out = {flat: [], byIndex: []}
   if (!t.elevationData || !t.thermals) return out
-  const climbScale = scales && scales.climb
-  const cosLat0 = Math.cos(t.lat[t.lat.length >> 1])
-  const R_E     = 6371000
-  const off     = t.geoidOffset || 0
+  const off = t.geoidOffset || 0
   for (let s = 0; s < t.thermals.length; s++) {
     const [a, b] = t.thermals[s]
     const c0  = t.coord(a)
@@ -1024,14 +576,11 @@ const buildTask = flight => {
     if (seenRadius.has(key)) continue
     seenRadius.add(key)
     const ring = circleCoords(tp.coord, tp.radius)
-    out.push(new Entity({
-      polyline: {
-        positions:     Cartesian3.fromDegreesArray(
-          ring.flatMap(c => [c.lonDeg, c.latDeg])),
-        width:         TASK_WIDTH,
-        material:      TASK_COLOR,
-        clampToGround: true,
-      },
+    out.push(simpleLineEntity({
+      coords:      ring.flatMap(c => [c.lonDeg, c.latDeg]),
+      color:       TASK_COLOR,
+      width:       TASK_WIDTH,
+      groundClamp: true,
     }))
   }
 
@@ -1041,16 +590,12 @@ const buildTask = flight => {
   for (const tp of interior) {
     if (isNullIsland(tp.coord)) {prev = null; continue}
     if (!prev) {prev = tp; continue}
-    out.push(new Entity({
-      polyline: {
-        positions: Cartesian3.fromDegreesArray([
-          prev.coord.lonDeg, prev.coord.latDeg,
-          tp.coord.lonDeg,   tp.coord.latDeg,
-        ]),
-        width:         TASK_WIDTH,
-        material:      TASK_COLOR,
-        clampToGround: true,
-      },
+    out.push(simpleLineEntity({
+      coords: [prev.coord.lonDeg, prev.coord.latDeg,
+               tp.coord.lonDeg,   tp.coord.latDeg],
+      color:       TASK_COLOR,
+      width:       TASK_WIDTH,
+      groundClamp: true,
     }))
     prev = tp
   }
@@ -1220,66 +765,6 @@ const buildColumnAppearance = () => new Appearance({
 })
 
 
-// Legacy per-band oblique-cylinder geometry. No longer used by the
-// thermal column path (replaced by buildColumnGeometry above) but kept
-// in case other call sites reference it; safe to remove if unused.
-const obliqueCylinderGeometry = (c0, c1, r0, r1) => {
-  const m0 = Transforms.eastNorthUpToFixedFrame(c0)
-  const m1 = Transforms.eastNorthUpToFixedFrame(c1)
-  const e0x = m0[0], e0y = m0[1], e0z = m0[2]
-  const n0x = m0[4], n0y = m0[5], n0z = m0[6]
-  const e1x = m1[0], e1y = m1[1], e1z = m1[2]
-  const n1x = m1[4], n1y = m1[5], n1z = m1[6]
-  const N    = N_SIDES
-  const pos  = new Float64Array(N * 6)         // 2N vertices, xyz each
-  const norm = new Float32Array(N * 6)
-  for (let i = 0; i < N; i++) {
-    const th = 2 * Math.PI * i / N
-    const c  = Math.cos(th), s = Math.sin(th)
-    // bottom ring
-    const bo = i * 3
-    pos[bo    ] = c0.x + r0 * (c * e0x + s * n0x)
-    pos[bo + 1] = c0.y + r0 * (c * e0y + s * n0y)
-    pos[bo + 2] = c0.z + r0 * (c * e0z + s * n0z)
-    norm[bo    ] = c * e0x + s * n0x
-    norm[bo + 1] = c * e0y + s * n0y
-    norm[bo + 2] = c * e0z + s * n0z
-    // top ring
-    const to = (N + i) * 3
-    pos[to    ] = c1.x + r1 * (c * e1x + s * n1x)
-    pos[to + 1] = c1.y + r1 * (c * e1y + s * n1y)
-    pos[to + 2] = c1.z + r1 * (c * e1z + s * n1z)
-    norm[to    ] = c * e1x + s * n1x
-    norm[to + 1] = c * e1y + s * n1y
-    norm[to + 2] = c * e1z + s * n1z
-  }
-  const idx = new Uint16Array(N * 6)           // 2N triangles, 3 indices each
-  for (let i = 0; i < N; i++) {
-    const j = (i + 1) % N
-    const o = i * 6
-    idx[o    ] = i        ; idx[o + 1] = j        ; idx[o + 2] = N + j
-    idx[o + 3] = i        ; idx[o + 4] = N + j    ; idx[o + 5] = N + i
-  }
-  return new Geometry({
-    attributes: {
-      position: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.DOUBLE,
-        componentsPerAttribute: 3,
-        values: pos,
-      }),
-      normal: new GeometryAttribute({
-        componentDatatype: ComponentDatatype.FLOAT,
-        componentsPerAttribute: 3,
-        values: norm,
-      }),
-    },
-    indices:        idx,
-    primitiveType:  PrimitiveType.TRIANGLES,
-    boundingSphere: BoundingSphere.fromVertices(pos),
-  })
-}
-
-
 // Walk fixes in [a, b], accumulate weighted means at altitude knots.
 // Returns sorted Map(k -> {lon, lat, r, W}) where k = knot index.
 const buildSegmentKnots = (track, a, b, cosLat0, R_E) => {
@@ -1421,11 +906,10 @@ const buildThermalCylinders = (flight, scales) => {
 }
 
 
-// Returns Primitive[] (one per thermal segment) — single PolylineGeometry
-// per segment with per-vertex colors, so Cesium renders the centerline
-// as one continuous polyline with proper miter joins and smooth color
-// interpolation along the line (instead of one Entity polyline per band
-// with hard joins and flat colors per band).
+// Returns Primitive[] (one per thermal segment). Each segment is a
+// ribbon Primitive with world-space widening so the line scales with the
+// surrounding thermal cylinder rather than staying at a fixed pixel
+// width like a Cesium PolylineGeometry would.
 const buildThermalCenters = (flight, scales) => {
   const t = flight.track
   if (!t.coreX || !t.thermals || !t.thermals.length) return []
@@ -1442,30 +926,38 @@ const buildThermalCenters = (flight, scales) => {
     if (knots.size < 2) {out.push(null); continue}
     fillAndSmoothKnots(knots, smoothHalfWin())
     const ksAll = [...knots.keys()].sort((p, q) => p - q)
-    const positions = []
-    const colors    = []
-    for (const k of ksAll) {
-      const kn = knots.get(k)
-      positions.push(Cartesian3.fromDegrees(
-        kn.lon * 180 / Math.PI, kn.lat * 180 / Math.PI,
-        k * BAND_HEIGHT + off))
-      const rgba = climbScale.color(kn.W - THERMAL_COLOR_OFFSET)
-      colors.push(new Color(rgba[0], rgba[1], rgba[2], 1))
+    const P = ksAll.length
+    if (P < 2) {out.push(null); continue}
+
+    // Batch lat/lon/alt → Cartesians for this segment.
+    const flat = new Array(P * 3)
+    for (let i = 0; i < P; i++) {
+      const kn = knots.get(ksAll[i])
+      flat[i * 3    ] = kn.lon * 180 / Math.PI
+      flat[i * 3 + 1] = kn.lat * 180 / Math.PI
+      flat[i * 3 + 2] = ksAll[i] * BAND_HEIGHT + off
     }
-    if (positions.length < 2) {out.push(null); continue}
-    out.push(new Primitive({
-      geometryInstances: new GeometryInstance({
-        geometry: new PolylineGeometry({
-          positions,
-          width:           CENTER_LINE_WIDTH,
-          colors,
-          colorsPerVertex: true,
-          arcType:         ArcType.NONE,
-        }),
-        id: {_kind: 'thermal', _idx: s, _role: 'center'},
-      }),
-      appearance:   new PolylineColorAppearance(),
-      asynchronous: false,
+    const carts = Cartesian3.fromDegreesArrayHeights(flat)
+
+    const positions = new Float64Array(P * 3)
+    const colors    = new Float32Array(P * 4)
+    const times     = new Float32Array(P)
+    for (let i = 0; i < P; i++) {
+      positions[i * 3    ] = carts[i].x
+      positions[i * 3 + 1] = carts[i].y
+      positions[i * 3 + 2] = carts[i].z
+      const kn   = knots.get(ksAll[i])
+      const rgba = climbScale.color(kn.W - THERMAL_COLOR_OFFSET)
+      colors[i * 4    ] = rgba[0]
+      colors[i * 4 + 1] = rgba[1]
+      colors[i * 4 + 2] = rgba[2]
+      colors[i * 4 + 3] = 1
+    }
+
+    const ribbonData = buildRibbon([{positions, colors, times, dts: null}])
+    out.push(ribbonPrimitive(ribbonData, {
+      halfWidthM: CENTER_LINE_HALF_WIDTH_M,
+      id:         {_kind: 'thermal', _idx: s, _role: 'center'},
     }))
   }
   return out
@@ -1521,16 +1013,13 @@ const buildRoute = flight => {
   const lineMaterial = Color.WHITE
 
   for (const leg of route.legs) {
-    out.push(new Entity({
-      polyline: {
-        positions: Cartesian3.fromDegreesArrayHeights([
-          leg.a.lon, leg.a.lat, leg.a.ele + off,
-          leg.b.lon, leg.b.lat, leg.b.ele + off,
-        ]),
-        width:             TRACK_WIDTH,
-        material:          lineMaterial,
-        depthFailMaterial: lineMaterial,
-      },
+    out.push(simpleLineEntity({
+      coords:    [leg.a.lon, leg.a.lat, leg.a.ele + off,
+                  leg.b.lon, leg.b.lat, leg.b.ele + off],
+      color:     lineMaterial,
+      width:     TRACK_WIDTH,
+      depthFail: true,
+      withAlt:   true,
     }))
   }
 
@@ -1673,7 +1162,7 @@ export class FlightLayer {
     if (!this.viewer) return
     viewer.scene.primitives.remove(this.trackColl)
     if (this.tracesColl && this._tracesAttached) {
-      try {viewer.scene.primitives.remove(this.tracesColl)} catch (e) {}
+      try {viewer.scene.primitives.remove(this.tracesColl)} catch {}
       this._tracesAttached = false
     }
     for (const ents of Object.values(this.entityGroups))
@@ -1710,7 +1199,7 @@ export class FlightLayer {
   rebuildTraces(viewer) {
     if (!this.tracesColl) return
     if (this.viewer && this._tracesAttached) {
-      try {viewer.scene.primitives.remove(this.tracesColl)} catch (e) {}
+      try {viewer.scene.primitives.remove(this.tracesColl)} catch {}
       this._tracesAttached = false
     }
     this.tracesColl = null
@@ -1733,7 +1222,7 @@ export class FlightLayer {
     const prim = buildTracesPrimitive(this.flight, scale)
     if (!prim) return false
     // Sync the existing trail uniforms onto the freshly-built primitive.
-    const u = prim._pgvTracesMaterial.uniforms
+    const u = prim._pgvRibbonMaterial.uniforms
     if (this.trailOpts) {
       u.windowS      = this.trailOpts.windowS
       u.fadeFrac     = this.trailOpts.fadeFrac
@@ -1773,7 +1262,7 @@ export class FlightLayer {
     const scale = this.scales[key]
     if (key == 'hidden') return new PolylineCollection()
     const prim = buildTrailPrimitive(this.flight, key, scale)
-    const u    = prim._pgvTrailMaterial.uniforms
+    const u    = prim._pgvRibbonMaterial.uniforms
     if (this.trailOpts) {
       u.windowS      = this.trailOpts.windowS
       u.fadeFrac     = this.trailOpts.fadeFrac
@@ -1785,15 +1274,15 @@ export class FlightLayer {
   }
 
 
-  // Update the trail's currentTime uniform. tWall is an absolute UNIX
+  // Update the ribbon's currentTime uniform. tWall is an absolute UNIX
   // seconds timestamp (matching track.t). No-op outside trail mode.
   setTrailTime(tWall) {
     const prim = this.trackColl
-    if (prim && prim._pgvTrailMaterial)
-      prim._pgvTrailMaterial.uniforms.currentTime = tWall - prim._pgvTrailT0
+    if (prim && prim._pgvRibbonMaterial)
+      prim._pgvRibbonMaterial.uniforms.currentTime = tWall - prim._pgvRibbonT0
     const tprim = this.tracesColl
-    if (tprim && tprim._pgvTracesMaterial)
-      tprim._pgvTracesMaterial.uniforms.currentTime = tWall - tprim._pgvTracesT0
+    if (tprim && tprim._pgvRibbonMaterial)
+      tprim._pgvRibbonMaterial.uniforms.currentTime = tWall - tprim._pgvRibbonT0
   }
 
 
@@ -1815,8 +1304,8 @@ export class FlightLayer {
       if (windowS  != null) u.windowS      = windowS
       if (fadeFrac != null) u.fadeFrac     = fadeFrac
     }
-    apply(this.trackColl?._pgvTrailMaterial)
-    apply(this.tracesColl?._pgvTracesMaterial)
+    apply(this.trackColl?._pgvRibbonMaterial)
+    apply(this.tracesColl?._pgvRibbonMaterial)
   }
 
 
@@ -1854,7 +1343,7 @@ export class FlightLayer {
     if (this.entityGroups[group]) return this.entityGroups[group]
     let ents
     if (group == 'thermals') {
-      const built = buildThermalLines(this.flight, this.scales)
+      const built = buildThermalLines(this.flight)
       this.thermalByIndex = built.byIndex
       applyThermalColors(built.byIndex, this.selected.thermal)
       ents = built.flat

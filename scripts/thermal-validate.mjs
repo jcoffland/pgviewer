@@ -242,7 +242,7 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
             const dxRho = dxAB - cX
             const dyRho = dyAB - cY
             const rho2  = dxRho * dxRho + dyRho * dyRho
-            preds[mi] = cW * Math.exp(-rho2 / (cR * cR))
+            preds[mi] = cW * Math.exp(-Math.sqrt(rho2) / cR)
             rhos [mi] = Math.sqrt(rho2)
           }
           if (!allValid) continue

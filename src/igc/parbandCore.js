@@ -37,6 +37,8 @@ const SINK_WINDOW    = 60           // ± fixes around segment to gather sink pa
 const SINK_EPS       = 0.3          // m/s; predicted lift above this at a sink position is penalised
 const R_FIT_MIN      = 50
 const R_FIT_MAX      = 500
+const P_MIN          = 1.0          // super-Gaussian shape: exp(-(ρ/R)^p)
+const P_MAX          = 1.0          // pinned at p=1 (exponential) — data prefers this over Gaussian
 const FIT_MAX_ITERS  = 25
 const FIT_LM_INIT    = 1e-3
 
@@ -339,23 +341,26 @@ const runSegment = (track, a, b, segIdx, cosLat0,
     }
   }
 
-  // ── 8. Five-parameter Gauss-Newton/LM fit for W(h), R(h) ─────────
-  // Pre-compute initial values: W0 from the median of strong lifts,
-  // W1=W2=R1=0, R0=200.
-  let W0 = 3, W1 = 0, W2 = 0, R0 = 200, R1 = 0
+  // ── 8. Six-parameter Gauss-Newton/LM fit for W(h), R(h), p ───────
+  // Super-Gaussian profile: pred(ρ) = W·exp(-(ρ/R)^p). p=2 is the
+  // standard Gaussian; p<2 has fatter tails, p>2 flatter top.
+  // Initial values: W0 from median of strong lifts; W1=W2=R1=0;
+  // R0=200; p=2 (Gaussian).
+  let W0 = 3, W1 = 0, W2 = 0, R0 = 200, R1 = 0, p = 1
   if (liftW.length) {
     const tmp = liftW.slice().sort((a, b) => a - b)
     const top = tmp.slice(Math.floor(tmp.length * 0.66))
     if (top.length)
       W0 = top[top.length >> 1]
   }
-  const fit = fitWharingtonWR(
+  const fit = fitWharingtonWRp(
     liftBandH, liftRho2, liftW, liftWt,
     sinkBandH, sinkRho2, sinkWt,
-    h_mid, W0, W1, W2, R0, R1)
+    h_mid, W0, W1, W2, R0, R1, p)
   if (fit) {
     W0 = fit.W0; W1 = fit.W1; W2 = fit.W2
     R0 = fit.R0; R1 = fit.R1
+    p  = fit.p
   }
 
   // ── 9. Map per-fix output using fitted W(h) and R(h) ─────────────
@@ -375,8 +380,9 @@ const runSegment = (track, a, b, segIdx, cosLat0,
     let R_h = R0 + R1 * δ
     if (R_h < R_FIT_MIN) R_h = R_FIT_MIN
     if (R_h > R_FIT_MAX) R_h = R_FIT_MAX
-    const r2k = R_h * R_h
-    const e = Math.exp(-(dx * dx + dy * dy) / r2k)
+    const ρ2k = dx * dx + dy * dy
+    const u_k = ρ2k > 0 ? Math.pow(ρ2k / (R_h * R_h), p * 0.5) : 0
+    const e   = Math.exp(-u_k)
 
     const i = a2 + k
     coreStrength[i] = W_h
@@ -412,7 +418,7 @@ const runSegment = (track, a, b, segIdx, cosLat0,
       `t=[${t0}..${t1}] z=[${zLo.toFixed(0)}..${zHi.toFixed(0)}]m ` +
       `nLift=${liftBandH.length} nSink=${sinkBandH.length} ` +
       `W₀=${W0.toFixed(2)} W₁=${W1.toFixed(4)} W₂=${W2.toFixed(6)} ` +
-      `R₀=${R0.toFixed(0)} R₁=${R1.toFixed(3)} ` +
+      `R₀=${R0.toFixed(0)} R₁=${R1.toFixed(3)} p=${p.toFixed(2)} ` +
       `W@bot=${Wbot} W@top=${Wtop} ` +
       `R@bot=${Rbot} R@top=${Rtop} ` +
       `iters=${fit ? fit.iters : '—'} ` +
@@ -421,25 +427,30 @@ const runSegment = (track, a, b, segIdx, cosLat0,
 }
 
 
-// Gauss-Newton + Levenberg-Marquardt for the 5-parameter fit
+// Gauss-Newton + Levenberg-Marquardt for the 6-parameter fit
 //   W(h) = W0 + W1·δ + W2·δ²     R(h) = R0 + R1·δ      δ = h − h_mid
-//   pred(h, ρ) = W(h) · exp(−ρ²/R(h)²)
+//   pred(h, ρ) = W(h) · exp(−(ρ/R(h))^p)
+// p = 2 is the standard Gaussian; lower p has fatter tails (more
+// exponential-like); higher p has flatter top + sharper edge.
 // Lift data: least-squares residual `pred − W_obs`.
 // Sink data: one-sided penalty `max(0, pred − SINK_EPS)`.
-// Bounds: R(h) clipped to [R_FIT_MIN, R_FIT_MAX] at each band, R1 ≥ 0.
-const fitWharingtonWR = (
+// Bounds: R(h) clipped to [R_FIT_MIN, R_FIT_MAX] at each band,
+// p clipped to [P_MIN, P_MAX], R1 ≥ 0.
+const fitWharingtonWRp = (
   liftBandH, liftRho2, liftW, liftWt,
   sinkBandH, sinkRho2, sinkWt,
-  h_mid, W0_init, W1_init, W2_init, R0_init, R1_init) => {
+  h_mid, W0_init, W1_init, W2_init, R0_init, R1_init, p_init) => {
   let W0 = W0_init, W1 = W1_init, W2 = W2_init
   let R0 = R0_init, R1 = R1_init
+  let p  = p_init
   let λ = FIT_LM_INIT
 
   const Nlift = liftBandH.length, Nsink = sinkBandH.length
-  if (Nlift < 5) return null
+  if (Nlift < 6) return null
 
   // Compute total cost at current params.
-  const cost = (W0, W1, W2, R0, R1) => {
+  const cost = (W0, W1, W2, R0, R1, p) => {
+    const halfP = p * 0.5
     let C = 0
     for (let i = 0; i < Nlift; i++) {
       const δ = liftBandH[i] - h_mid
@@ -447,7 +458,9 @@ const fitWharingtonWR = (
       let R = R0 + R1 * δ
       if (R < R_FIT_MIN) R = R_FIT_MIN
       if (R > R_FIT_MAX) R = R_FIT_MAX
-      const pred = W * Math.exp(-liftRho2[i] / (R * R))
+      const ρ2 = liftRho2[i]
+      const u  = ρ2 > 0 ? Math.pow(ρ2 / (R * R), halfP) : 0
+      const pred = W * Math.exp(-u)
       const r = pred - liftW[i]
       C += liftWt[i] * r * r
     }
@@ -457,48 +470,54 @@ const fitWharingtonWR = (
       let R = R0 + R1 * δ
       if (R < R_FIT_MIN) R = R_FIT_MIN
       if (R > R_FIT_MAX) R = R_FIT_MAX
-      const pred = W * Math.exp(-sinkRho2[i] / (R * R))
+      const ρ2 = sinkRho2[i]
+      const u  = ρ2 > 0 ? Math.pow(ρ2 / (R * R), halfP) : 0
+      const pred = W * Math.exp(-u)
       const excess = pred - SINK_EPS
       if (excess > 0) C += sinkWt[i] * excess * excess
     }
     return C
   }
 
-  let curCost = cost(W0, W1, W2, R0, R1)
+  let curCost = cost(W0, W1, W2, R0, R1, p)
   if (!Number.isFinite(curCost)) return null
 
   for (let iter = 0; iter < FIT_MAX_ITERS; iter++) {
-    // Build normal equations J^T·J (5×5) and J^T·r (5×1) over all data.
-    const N00 = new Float64Array(25)
-    const Nr  = new Float64Array(5)
-    const addRow = (jW0, jW1, jW2, jR0, jR1, r) => {
-      const j = [jW0, jW1, jW2, jR0, jR1]
-      for (let a = 0; a < 5; a++) {
+    // Build normal equations J^T·J (6×6) and J^T·r (6×1) over all data.
+    const N00 = new Float64Array(36)
+    const Nr  = new Float64Array(6)
+    const addRow = (j0, j1, j2, j3, j4, j5, r) => {
+      const j = [j0, j1, j2, j3, j4, j5]
+      for (let a = 0; a < 6; a++) {
         Nr[a] -= j[a] * r
-        for (let b = 0; b < 5; b++) N00[a * 5 + b] += j[a] * j[b]
+        for (let b = 0; b < 6; b++) N00[a * 6 + b] += j[a] * j[b]
       }
     }
+    const pClipped = p <= P_MIN || p >= P_MAX
+    const halfP    = p * 0.5
+    // ∂pred/∂R = pred · p · u / R   (where u = (ρ/R)^p)
+    // ∂pred/∂p = -pred · u · 0.5 · ln(ρ²/R²)
     for (let i = 0; i < Nlift; i++) {
       const δ = liftBandH[i] - h_mid
       const W = W0 + W1 * δ + W2 * δ * δ
       let R = R0 + R1 * δ
-      let R_in = R                                  // unclipped, for derivative direction
+      const R_in = R
       if (R < R_FIT_MIN) R = R_FIT_MIN
       if (R > R_FIT_MAX) R = R_FIT_MAX
       const ρ2 = liftRho2[i]
-      const expTerm = Math.exp(-ρ2 / (R * R))
+      const u  = ρ2 > 0 ? Math.pow(ρ2 / (R * R), halfP) : 0
+      const expTerm = Math.exp(-u)
       const pred = W * expTerm
       const r = pred - liftW[i]
-      // ∂pred/∂W0 = expTerm; ∂pred/∂W1 = δ·expTerm; ∂pred/∂W2 = δ²·expTerm
-      // ∂pred/∂R = W · expTerm · (2ρ² / R³)
-      // ∂R/∂R0 = 1 (zero where clipped); ∂R/∂R1 = δ (zero where clipped)
-      const clipped = R_in <= R_FIT_MIN || R_in >= R_FIT_MAX
-      const dPred_dR = clipped ? 0 : W * expTerm * (2 * ρ2 / (R * R * R))
-      // Weighted LSQ: sqrt(liftWt[i]) scales the Jacobian and residual
-      // so the normal-equation contribution becomes liftWt[i]·jjᵀ.
+      const Rclipped = R_in <= R_FIT_MIN || R_in >= R_FIT_MAX
+      const dPred_dR = (Rclipped || ρ2 <= 0) ? 0 : pred * p * u / R
+      const dPred_dp = (pClipped || ρ2 <= 0)
+                       ? 0
+                       : -pred * u * 0.5 * Math.log(ρ2 / (R * R))
       const lw = Math.sqrt(liftWt[i])
       addRow(expTerm * lw, δ * expTerm * lw, δ * δ * expTerm * lw,
-             dPred_dR * lw, dPred_dR * δ * lw, r * lw)
+             dPred_dR * lw, dPred_dR * δ * lw,
+             dPred_dp * lw, r * lw)
     }
     for (let i = 0; i < Nsink; i++) {
       const δ = sinkBandH[i] - h_mid
@@ -508,75 +527,82 @@ const fitWharingtonWR = (
       if (R < R_FIT_MIN) R = R_FIT_MIN
       if (R > R_FIT_MAX) R = R_FIT_MAX
       const ρ2 = sinkRho2[i]
-      const expTerm = Math.exp(-ρ2 / (R * R))
+      const u  = ρ2 > 0 ? Math.pow(ρ2 / (R * R), halfP) : 0
+      const expTerm = Math.exp(-u)
       const pred = W * expTerm
       const excess = pred - SINK_EPS
-      if (excess <= 0) continue                     // one-sided: inactive
-      const clipped = R_in <= R_FIT_MIN || R_in >= R_FIT_MAX
-      const dPred_dR = clipped ? 0 : W * expTerm * (2 * ρ2 / (R * R * R))
-      // Weight by |netto|: scale Jacobian and residual by sqrt(weight),
-      // which makes the normal-equation contribution equal weight·jjᵀ.
+      if (excess <= 0) continue
+      const Rclipped = R_in <= R_FIT_MIN || R_in >= R_FIT_MAX
+      const dPred_dR = (Rclipped || ρ2 <= 0) ? 0 : pred * p * u / R
+      const dPred_dp = (pClipped || ρ2 <= 0)
+                       ? 0
+                       : -pred * u * 0.5 * Math.log(ρ2 / (R * R))
       const sw = Math.sqrt(sinkWt[i])
       addRow(expTerm * sw, δ * expTerm * sw, δ * δ * expTerm * sw,
-             dPred_dR * sw, dPred_dR * δ * sw, excess * sw)
+             dPred_dR * sw, dPred_dR * δ * sw,
+             dPred_dp * sw, excess * sw)
     }
 
     // LM damping on the diagonal.
-    for (let a = 0; a < 5; a++) N00[a * 5 + a] += λ * (1 + N00[a * 5 + a])
+    for (let a = 0; a < 6; a++) N00[a * 6 + a] += λ * (1 + N00[a * 6 + a])
 
-    // Solve 5×5 system N00 · Δp = Nr via Gauss elimination.
-    const M = new Float64Array(30)
-    for (let a = 0; a < 5; a++) {
-      for (let b = 0; b < 5; b++) M[a * 6 + b] = N00[a * 5 + b]
-      M[a * 6 + 5] = Nr[a]
+    // Solve 6×6 system N00 · Δp = Nr via Gauss elimination.
+    const M = new Float64Array(42)            // 6 rows × 7 cols
+    for (let a = 0; a < 6; a++) {
+      for (let b = 0; b < 6; b++) M[a * 7 + b] = N00[a * 6 + b]
+      M[a * 7 + 6] = Nr[a]
     }
     let singular = false
-    for (let r = 0; r < 5; r++) {
-      let pr = r, pv = Math.abs(M[r * 6 + r])
-      for (let k = r + 1; k < 5; k++) {
-        const v = Math.abs(M[k * 6 + r])
+    for (let r = 0; r < 6; r++) {
+      let pr = r, pv = Math.abs(M[r * 7 + r])
+      for (let k = r + 1; k < 6; k++) {
+        const v = Math.abs(M[k * 7 + r])
         if (pv < v) {pv = v; pr = k}
       }
       if (pv < 1e-12) {singular = true; break}
       if (pr != r) {
-        for (let c = 0; c < 6; c++) {
-          const t = M[r * 6 + c]; M[r * 6 + c] = M[pr * 6 + c]; M[pr * 6 + c] = t
+        for (let c = 0; c < 7; c++) {
+          const t = M[r * 7 + c]; M[r * 7 + c] = M[pr * 7 + c]; M[pr * 7 + c] = t
         }
       }
-      const inv = 1 / M[r * 6 + r]
-      for (let c = 0; c < 6; c++) M[r * 6 + c] *= inv
-      for (let k = 0; k < 5; k++) {
+      const inv = 1 / M[r * 7 + r]
+      for (let c = 0; c < 7; c++) M[r * 7 + c] *= inv
+      for (let k = 0; k < 6; k++) {
         if (k == r) continue
-        const f = M[k * 6 + r]
+        const f = M[k * 7 + r]
         if (f == 0) continue
-        for (let c = 0; c < 6; c++) M[k * 6 + c] -= f * M[r * 6 + c]
+        for (let c = 0; c < 7; c++) M[k * 7 + c] -= f * M[r * 7 + c]
       }
     }
     if (singular) {λ *= 10; continue}
 
-    const dW0 = M[0 * 6 + 5]
-    const dW1 = M[1 * 6 + 5]
-    const dW2 = M[2 * 6 + 5]
-    const dR0 = M[3 * 6 + 5]
-    const dR1 = M[4 * 6 + 5]
+    const dW0 = M[0 * 7 + 6]
+    const dW1 = M[1 * 7 + 6]
+    const dW2 = M[2 * 7 + 6]
+    const dR0 = M[3 * 7 + 6]
+    const dR1 = M[4 * 7 + 6]
+    const dp  = M[5 * 7 + 6]
 
-    // Tentative update; enforce R1 ≥ 0 via clipping after update.
+    // Tentative update; enforce R1 ≥ 0 and p ∈ [P_MIN, P_MAX].
     let nW0 = W0 + dW0, nW1 = W1 + dW1, nW2 = W2 + dW2
     let nR0 = R0 + dR0, nR1 = R1 + dR1
+    let np  = p  + dp
     if (nR1 < 0) nR1 = 0
-    const newCost = cost(nW0, nW1, nW2, nR0, nR1)
+    if (np < P_MIN) np = P_MIN
+    if (np > P_MAX) np = P_MAX
+    const newCost = cost(nW0, nW1, nW2, nR0, nR1, np)
     if (Number.isFinite(newCost) && newCost < curCost) {
-      W0 = nW0; W1 = nW1; W2 = nW2; R0 = nR0; R1 = nR1
+      W0 = nW0; W1 = nW1; W2 = nW2; R0 = nR0; R1 = nR1; p = np
       const rel = (curCost - newCost) / Math.max(curCost, 1e-9)
       curCost = newCost
       λ = Math.max(λ * 0.5, 1e-8)
-      if (rel < 1e-4) return {W0, W1, W2, R0, R1, iters: iter + 1, cost: curCost}
+      if (rel < 1e-4) return {W0, W1, W2, R0, R1, p, iters: iter + 1, cost: curCost}
     } else {
       λ *= 5
-      if (λ > 1e9) return {W0, W1, W2, R0, R1, iters: iter + 1, cost: curCost}
+      if (λ > 1e9) return {W0, W1, W2, R0, R1, p, iters: iter + 1, cost: curCost}
     }
   }
-  return {W0, W1, W2, R0, R1, iters: FIT_MAX_ITERS, cost: curCost}
+  return {W0, W1, W2, R0, R1, p, iters: FIT_MAX_ITERS, cost: curCost}
 }
 
 

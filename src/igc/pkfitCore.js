@@ -116,7 +116,7 @@ const runSegment = (track, a, b, cosLat0,
       const dyw = py[j] - yc
       const d2 = dxw * dxw + dyw * dyw
       if (r2 < d2) continue
-      const wEst = w * Math.exp(d2 / r2)
+      const wEst = w * Math.exp(Math.sqrt(d2) / R_FIXED)
       if (Number.isFinite(wEst) && 0 < wEst) wEstimates.push(wEst)
     }
     let W = 0
@@ -132,7 +132,7 @@ const runSegment = (track, a, b, cosLat0,
     const i = a2 + k
     const dx = xc - px[k]
     const dy = yc - py[k]
-    const e  = Math.exp(-(dx * dx + dy * dy) / r2)
+    const e  = Math.exp(-Math.sqrt(dx * dx + dy * dy) / R_FIXED)
     coreStrength[i] = W
     coreRadius[i]   = R_FIXED
     coreX[i]        = dx
