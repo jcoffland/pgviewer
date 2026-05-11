@@ -256,28 +256,28 @@ export default {
   .body(@dblclick='$emit("zoom-to-fit")')
     .empty(v-if='!flights.length') {{ $t('No flights loaded') }}
     .hover-table(v-if='selectedFlight')
-      .hover-row(:title='"Fix timestamp (UTC)"')
+      .hover-row(:title='$t("tip.fixTime")')
         span.k {{ $t('Time') }}
         span.v {{ hoverStats ? hoverStats.time : '—' }}
-      .hover-row(:title='"Altitude above mean sea level"')
+      .hover-row(:title='$t("tip.altMSL")')
         span.k {{ $t('Alt MSL') }}
         span.v {{ hoverStats ? hoverStats.msl : '—' }}
-      .hover-row(:title='"Altitude above ground (MSL minus terrain elevation)"')
+      .hover-row(:title='$t("tip.altAGL")')
         span.k {{ $t('Alt AGL') }}
         span.v {{ hoverStats ? hoverStats.agl : '—' }}
-      .hover-row(:title='"Terrain elevation under the pilot"')
+      .hover-row(:title='$t("tip.ground")')
         span.k {{ $t('Ground') }}
         span.v {{ hoverStats ? hoverStats.ground : '—' }}
-      .hover-row(:title='"GPS-derived vertical speed (m/s)"')
+      .hover-row(:title='$t("tip.climb")')
         span.k {{ $t('Climb') }}
         span.v {{ hoverStats ? hoverStats.climb : '—' }}
-      .hover-row(:title='"Ground speed in km/h"')
+      .hover-row(:title='$t("tip.speed")')
         span.k {{ $t('Speed') }}
         span.v {{ hoverStats ? hoverStats.speed : '—' }}
-      .hover-row(:title='"Estimated airspeed (ground speed minus wind, km/h)"')
+      .hover-row(:title='$t("tip.airSpeed")')
         span.k {{ $t('Air spd') }}
         span.v {{ hoverStats ? hoverStats.airSpeed : '—' }}
-      .hover-row(:title='"Estimated wind: speed and meteorological direction (where the wind is coming from)"')
+      .hover-row(:title='$t("tip.wind")')
         span.k {{ $t('Wind') }}
         span.v {{ hoverStats ? hoverStats.wind : '—' }}
     .chart-wrap

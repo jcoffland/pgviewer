@@ -190,22 +190,22 @@ export default {
       const k = this.activeRow ? this.activeRow.kind : 'thermal'
       if (k == 'thermal') return [
         {key: 'netto', label: this.$t('Therm Vel'), color: '#ec5', scale: 'y',  unit: 'm/s',
-         tip: "Air's vertical velocity at the pilot's location: smoothed climb plus a constant sink approximation (m/s)"},
+         tip: this.$t('tip.series.netto')},
         {key: 'w',     label: this.$t('Strength'),  color: '#e55', scale: 'y',  unit: 'm/s',
-         tip: 'EKF estimate of thermal core strength (m/s)'},
+         tip: this.$t('tip.series.w')},
         {key: 'r',     label: this.$t('Radius'),    color: '#5b8', scale: 'y2', unit: 'm',
-         tip: 'EKF estimate of thermal radius (Gaussian sigma, m)'},
+         tip: this.$t('tip.series.r')},
         {key: 'dist',  label: this.$t('Core dist'), color: '#a8e', scale: 'y2', unit: 'm',
-         tip: 'Distance from pilot to estimated core position (m)'},
+         tip: this.$t('tip.series.coreDist')},
         {key: 'wind',  label: this.$t('Wind'),      color: '#0bd', scale: 'y',  unit: 'm/s',
-         tip: "Estimated wind speed at the pilot's altitude (m/s)"},
+         tip: this.$t('tip.series.wind')},
       ]
       // Glides / dives share the same shape: speed + climb.
       return [
         {key: 'speed', label: this.$t('Speed'), color: '#7ac', scale: 'y2', unit: 'km/h',
-         tip: 'Ground speed (km/h)'},
+         tip: this.$t('tip.series.speed')},
         {key: 'climb', label: this.$t('Climb'), color: '#ec5', scale: 'y',  unit: 'm/s',
-         tip: 'Raw GPS-derived vertical speed (m/s)'},
+         tip: this.$t('tip.series.climb')},
       ]
     },
 
@@ -355,19 +355,19 @@ export default {
       const dur = this.fmtSec(r.dt)
       if (r.kind == 'thermal')
         return this.$t('Thermal') + ' ' + (r.index + 1) + ' — '
-          + this.$t('a sustained climb segment') + '.\n'
+          + this.$t('metric.thermalDesc') + '.\n'
           + this.$t('Duration') + ': ' + dur + '\n'
           + this.$t('Gain') + ': +' + Math.round(r.dz) + ' m\n'
           + this.$t('Avg climb') + ': ' + r.avgClimb.toFixed(2) + ' m/s'
       if (r.kind == 'glide')
         return this.$t('Glide') + ' ' + (r.index + 1) + ' — '
-          + this.$t('a forward glide between thermals') + '.\n'
+          + this.$t('metric.glideDesc') + '.\n'
           + this.$t('Duration') + ': ' + dur + '\n'
           + this.$t('Distance') + ': ' + (r.dist / 1000).toFixed(2) + ' km\n'
           + this.$t('L/D') + ': ' + this.fmtLd(r.ld) + ':1\n'
           + this.$t('Speed') + ': ' + r.speed.toFixed(0) + ' km/h'
       return this.$t('Dive') + ' ' + (r.index + 1) + ' — '
-        + this.$t('a steep descent / strong sink segment') + '.\n'
+        + this.$t('metric.diveDesc') + '.\n'
         + this.$t('Duration') + ': ' + dur + '\n'
         + this.$t('Drop') + ': ' + Math.round(-r.dz) + ' m\n'
         + this.$t('Sink rate') + ': ' + r.sink.toFixed(1) + ' m/s\n'
@@ -542,103 +542,103 @@ export default {
         span.c1 {{ rowCol1(r) }}
         span.c2 {{ rowCol2(r) }}
     .info.global(v-if='!activeRow')
-      .info-row(:title='"Number of detected thermals"')
+      .info-row(:title='$t("tip.nThermals")')
         span.k.kind-thermal {{ $t('Thermals') }}
         span.v {{ globalStats.thermalCount }}
-      .info-row(:title='"Total altitude gained across all thermals"')
+      .info-row(:title='$t("tip.totalGain")')
         span.k {{ $t('Total gain') }}
         span.v +{{ Math.round(globalStats.gainT) }} m
-      .info-row(:title='"Highest average climb rate across any single thermal"')
+      .info-row(:title='$t("tip.bestClimb")')
         span.k {{ $t('Best avg. climb') }}
         span.v {{ globalStats.bestAvgClimb.toFixed(1) }} m/s
-      .info-row(:title='"Number of glide segments"')
+      .info-row(:title='$t("tip.nGlides")')
         span.k.kind-glide {{ $t('Glides') }}
         span.v {{ globalStats.glideCount }}
-      .info-row(:title='"Total glide distance"')
+      .info-row(:title='$t("tip.totalGlideDist")')
         span.k {{ $t('Glide dist') }}
         span.v {{ (globalStats.glideDist / 1000).toFixed(1) }} km
-      .info-row(:title='"Best glide ratio achieved on any single glide"')
+      .info-row(:title='$t("tip.bestGlide")')
         span.k {{ $t('Best glide') }}
         span.v {{ fmtLd(globalStats.bestLd) }}:1
-      .info-row(:title='"Number of dive segments"')
+      .info-row(:title='$t("tip.nDives")')
         span.k.kind-dive {{ $t('Dives') }}
         span.v {{ globalStats.diveCount }}
-      .info-row(:title='"Sum of altitude lost across all dives"')
+      .info-row(:title='$t("tip.totalDrop")')
         span.k {{ $t('Total drop') }}
         span.v -{{ Math.round(globalStats.diveDrop) }} m
-      .info-row(:title='"Worst sink rate over any single dive"')
+      .info-row(:title='$t("tip.bestDive")')
         span.k {{ $t('Best dive') }}
         span.v {{ globalStats.maxSink.toFixed(1) }} m/s
     .info.item(v-else-if='activeRow.kind == "thermal"')
       .info-title {{ $t('Thermal') }} {{ activeRow.index + 1 }}
-      .info-row(:title='"Altitude at thermal entry"')
+      .info-row(:title='$t("tip.altThStart")')
         span.k {{ $t('Bottom') }}
         span.v {{ Math.round(activeRow.eleA) }} m
-      .info-row(:title='"Altitude at thermal exit"')
+      .info-row(:title='$t("tip.altThEnd")')
         span.k {{ $t('Top') }}
         span.v {{ Math.round(activeRow.eleB) }} m
-      .info-row(:title='"Altitude gained in this thermal"')
+      .info-row(:title='$t("tip.altGain")')
         span.k {{ $t('Gain') }}
         span.v {{ Math.round(activeRow.dz) }} m
-      .info-row(:title='"Time spent in this thermal (mm:ss)"')
+      .info-row(:title='$t("tip.thermalTime")')
         span.k {{ $t('Duration') }}
         span.v {{ fmtSec(activeRow.dt) }}
-      .info-row(:title='"Total altitude gain divided by duration"')
+      .info-row(:title='$t("tip.thermalAvg")')
         span.k {{ $t('Avg climb') }}
         span.v {{ activeRow.avgClimb.toFixed(2) }} m/s
-      .info-row(:title='"Average EKF core strength"')
+      .info-row(:title='$t("tip.avgStrength")')
         span.k {{ $t('Mean Strength') }}
         span.v {{ Number.isFinite(activeRow.wMean) ? activeRow.wMean.toFixed(2) + ' m/s' : '—' }}
-      .info-row(:title='"Highest EKF core strength reached"')
+      .info-row(:title='$t("tip.peakStrength")')
         span.k {{ $t('Peak Strength') }}
         span.v {{ Number.isFinite(activeRow.wMax) ? activeRow.wMax.toFixed(2) + ' m/s' : '—' }}
-      .info-row(:title='"Average estimated thermal radius"')
+      .info-row(:title='$t("tip.avgRadius")')
         span.k {{ $t('Mean Radius') }}
         span.v {{ Number.isFinite(activeRow.rMean) ? Math.round(activeRow.rMean) + ' m' : '—' }}
-      .info-row(:title='"Average distance from pilot to estimated core"')
+      .info-row(:title='$t("tip.avgCoreDist")')
         span.k {{ $t('Mean Core dist') }}
         span.v {{ Number.isFinite(activeRow.dMean) ? Math.round(activeRow.dMean) + ' m' : '—' }}
     .info.item(v-else-if='activeRow && activeRow.kind == "glide"')
       .info-title {{ $t('Glide') }} {{ activeRow.index + 1 }}
-      .info-row(:title='"Altitude at glide start"')
+      .info-row(:title='$t("tip.altGlideStart")')
         span.k {{ $t('Start') }}
         span.v {{ Math.round(activeRow.eleA) }} m
-      .info-row(:title='"Altitude at glide end"')
+      .info-row(:title='$t("tip.altGlideEnd")')
         span.k {{ $t('End') }}
         span.v {{ Math.round(activeRow.eleB) }} m
-      .info-row(:title='"Altitude lost"')
+      .info-row(:title='$t("tip.altLost")')
         span.k {{ $t('Drop') }}
         span.v {{ Math.round(-activeRow.dz) }} m
-      .info-row(:title='"Straight-line distance"')
+      .info-row(:title='$t("tip.straightDist")')
         span.k {{ $t('Distance') }}
         span.v {{ (activeRow.dist / 1000).toFixed(2) }} km
-      .info-row(:title='"Time spent in this glide (mm:ss)"')
+      .info-row(:title='$t("tip.glideTime")')
         span.k {{ $t('Duration') }}
         span.v {{ fmtSec(activeRow.dt) }}
-      .info-row(:title='"Glide ratio: distance / altitude lost"')
+      .info-row(:title='$t("tip.glideRatio")')
         span.k {{ $t('L/D') }}
         span.v {{ fmtLd(activeRow.ld) }}:1
-      .info-row(:title='"Average ground speed"')
+      .info-row(:title='$t("tip.avgSpeed")')
         span.k {{ $t('Speed') }}
         span.v {{ activeRow.speed.toFixed(0) }} km/h
     .info.item(v-else-if='activeRow && activeRow.kind == "dive"')
       .info-title {{ $t('Dive') }} {{ activeRow.index + 1 }}
-      .info-row(:title='"Altitude at dive start"')
+      .info-row(:title='$t("tip.altDiveStart")')
         span.k {{ $t('Start') }}
         span.v {{ Math.round(activeRow.eleA) }} m
-      .info-row(:title='"Altitude at dive end"')
+      .info-row(:title='$t("tip.altDiveEnd")')
         span.k {{ $t('End') }}
         span.v {{ Math.round(activeRow.eleB) }} m
-      .info-row(:title='"Altitude lost"')
+      .info-row(:title='$t("tip.altLost")')
         span.k {{ $t('Drop') }}
         span.v {{ Math.round(-activeRow.dz) }} m
-      .info-row(:title='"Time spent in this dive (mm:ss)"')
+      .info-row(:title='$t("tip.diveTime")')
         span.k {{ $t('Duration') }}
         span.v {{ fmtSec(activeRow.dt) }}
-      .info-row(:title='"Average vertical speed (negative = down)"')
+      .info-row(:title='$t("tip.avgVert")')
         span.k {{ $t('Sink rate') }}
         span.v {{ activeRow.sink.toFixed(1) }} m/s
-      .info-row(:title='"Average ground speed"')
+      .info-row(:title='$t("tip.avgSpeed")')
         span.k {{ $t('Speed') }}
         span.v {{ activeRow.speed.toFixed(0) }} km/h
     .chart-wrap

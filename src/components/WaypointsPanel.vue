@@ -166,41 +166,41 @@ export default {
           span.dist {{ (r.dist / 1000).toFixed(1) }}km
           span.brg {{ fmtBrg(r.brg) }}
     .info(v-if='!selectedRow')
-      .info-row(:title='"Declared task name"')
+      .info-row(:title='$t("tip.taskName")')
         span.k {{ $t('Name') }}
         span.v {{ taskStats.name }}
-      .info-row(:title='"Sum of all leg distances"')
+      .info-row(:title='$t("tip.totalDist")')
         span.k {{ $t('Total dist') }}
         span.v {{ (taskStats.total / 1000).toFixed(1) }} km
     .info(v-else-if='selectedRow.type == "tp"')
       .info-title {{ $t('Waypoint') }} {{ selectedRow.tpIdx + 1 }}
-      .info-row(:title='"Turnpoint name"')
+      .info-row(:title='$t("tip.tpName")')
         span.k {{ $t('Name') }}
         span.v {{ selectedRow.name }}
-      .info-row(:title='"Latitude in decimal degrees"')
+      .info-row(:title='$t("tip.lat")')
         span.k {{ $t('Lat') }}
         span.v {{ fmtDeg(selectedRow.coord.lat) }}
-      .info-row(:title='"Longitude in decimal degrees"')
+      .info-row(:title='$t("tip.lon")')
         span.k {{ $t('Lon') }}
         span.v {{ fmtDeg(selectedRow.coord.lon) }}
-      .info-row(:title='"Declared altitude (m)"')
+      .info-row(:title='$t("tip.declAlt")')
         span.k {{ $t('Altitude') }}
         span.v {{ Math.round(selectedRow.coord.ele) }} m
-      .info-row(v-if='selectedRow.radius', :title='"Cylinder/observation radius"')
+      .info-row(v-if='selectedRow.radius', :title='$t("tip.radius")')
         span.k {{ $t('Radius') }}
         span.v {{ Math.round(selectedRow.radius) }} m
     .info(v-else)
       .info-title {{ $t('Leg') }} {{ selectedRow.legIdx + 1 }}
-      .info-row(:title='"Starting waypoint"')
+      .info-row(:title='$t("tip.startWp")')
         span.k {{ $t('From') }}
         span.v {{ selectedRow.fromName }}
-      .info-row(:title='"Ending waypoint"')
+      .info-row(:title='$t("tip.endWp")')
         span.k {{ $t('To') }}
         span.v {{ selectedRow.toName }}
-      .info-row(:title='"Great-circle distance"')
+      .info-row(:title='$t("tip.gcDist")')
         span.k {{ $t('Distance') }}
         span.v {{ (selectedRow.dist / 1000).toFixed(2) }} km
-      .info-row(:title='"Initial bearing"')
+      .info-row(:title='$t("tip.bearing")')
         span.k {{ $t('Bearing') }}
         span.v {{ fmtBrg(selectedRow.brg) }}
 </template>

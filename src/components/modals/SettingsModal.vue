@@ -68,7 +68,7 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
     h3 {{ $t('Sort tracks by') }}
     select(
       v-model='localFlightSort',
-      :title='"Order in which loaded tracks appear in the side list"')
+      :title='$t("tip.flightSort")')
       option(value='start')    {{ $t('Start time') }}
       option(value='points')   {{ $t('Points') }}
       option(value='airtime')  {{ $t('Airtime') }}
@@ -79,12 +79,12 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
     .coloring-row
       select(
         v-model='coloring.scope',
-        :title='"Apply the coloring to only the selected track, or to every visible track"')
+        :title='$t("tip.coloringScope")')
         option(value='selected') {{ $t('Selected') }}
         option(value='all')      {{ $t('All') }}
       select(
         v-model='coloring.primary',
-        :title='"Variable used to color the track polyline in the 3D view"')
+        :title='$t("tip.coloringPrimary")')
         option(
           v-for='c in COLORINGS',
           :key='c.key',
@@ -96,33 +96,33 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
     h3 {{ $t('Map') }}
     select(
       v-model='localMapType',
-      :title='"Imagery provider for the 3D map background"')
+      :title='$t("tip.mapProvider")')
       option(v-for='id in MAP_PROVIDERS_LIST', :key='id', :value='id')
         | {{ MAP_PROVIDERS[id].label }}
 
   section
     .options
-      label.option(:title='"Render a translucent vertical wall under the selected flight from each fix down to the terrain (toggle with S)"')
+      label.option(:title='$t("tip.shadow")')
         input(type='checkbox', v-model='display.shadow')
         span.lbl {{ $t('Shadow') }}
         kbd.key S
-      label.option(:title='"Solo the selected flight: hide every other track, and within this track hide every metric item except the active one (toggle with O)"')
+      label.option(:title='$t("tip.onlySelected")')
         input(type='checkbox', v-model='display.onlySelected')
         span.lbl {{ $t('Show only selected') }}
         kbd.key O
-      label.option(:title='"Hide thermal cylinder bodies; show only the colored core lines (toggle with C)"')
+      label.option(:title='$t("tip.onlyCores")')
         input(type='checkbox', v-model='display.onlyCores')
         span.lbl {{ $t('Show only cores') }}
         kbd.key C
-      label.option(:title='"Show the per-pilot dot at the hover-time position (toggle with D)"')
+      label.option(:title='$t("tip.pilotDot")')
         input(type='checkbox', v-model='display.dot')
         span.lbl {{ $t('Show pilot dot') }}
         kbd.key D
-      label.option(:title='"Render Lagrangian parcel projections from each lifting fix in a thermal: a short line through the fix extrapolated by the local wind and the fix\'s lift, fading with confidence over ±60 s (toggle with T)"')
+      label.option(:title='$t("tip.thermalTraces")')
         input(type='checkbox', v-model='display.thermalTraces')
         span.lbl {{ $t('Show thermal traces') }}
         kbd.key T
-      .trail-option(:title='"Render only the part of each track within ±window seconds of the hover time, fading at the ends. 0 = off."')
+      .trail-option(:title='$t("tip.trackTrail")')
         span.lbl {{ $t('Track trail') }}
         input(type='range', min='0', max='900', step='5', v-model.number='trailValue')
         span.val {{ trailValue ? trailValue + 's' : $t('Off') }}
@@ -132,14 +132,14 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
     .model-row
       select(
         v-model='localThermalModel',
-        :title='"Algorithm used to estimate each thermal\'s core position, radius, and strength"')
+        :title='$t("tip.thermalModel")')
         option(v-for='name in availableThermalModels', :value='name', :key='name')
           | {{ name }}
       .keys
         kbd.key(
           v-for='(name, i) in availableThermalModels',
           :key='name',
-          :title='"Press " + (i + 1) + " for " + name')
+          :title='$t("tip.thermalModelKey").replace("{n}", i + 1).replace("{name}", name)')
           | {{ i + 1 }}
 
   .modal-actions

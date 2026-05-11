@@ -1230,7 +1230,7 @@ export default {
 
 <template lang="pug">
 .globe-viewer
-  .empty(v-if='showEmpty && !flights.length') {{ $t('Drop one or more IGC files to begin.') }}
+  .empty(v-if='showEmpty && !flights.length') {{ $t('noFlights.message') }}
   .container(ref='container')
 </template>
 

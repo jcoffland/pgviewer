@@ -38,7 +38,7 @@ label.dropzone(
   @dragover='onDragOver',
   @dragleave='onDragLeave',
   @drop='onDrop')
-  | {{ $t('Drop or click to add IGC') }}
+  | {{ $t('dropzone.prompt') }}
   input(type='file', accept='.igc', multiple, @change='onPick')
 </template>
 

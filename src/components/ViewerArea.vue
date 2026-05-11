@@ -134,7 +134,7 @@ export default {
 
   .viewer-buttons
     .lang-selector
-      button.icon(:title='"Language"', @click='langOpen = !langOpen')
+      button.icon(:title='$t("tip.lang")', @click='langOpen = !langOpen')
         | {{ $lang.value.toUpperCase() }}
       .lang-menu(v-if='langOpen')
         button.lang-option(

@@ -272,46 +272,46 @@ export default {
           span.dist {{ (r.dist / 1000).toFixed(1) }}km
           span.brg {{ fmtBrg(r.brg) }}
     .info(v-if='!selectedRow')
-      .info-row(:title='"Scoring type"')
+      .info-row(:title='$t("tip.scoringType")')
         span.k {{ $t('Type') }}
         span.v
           img.type-icon(:src='typeIcon')
           | {{ routeStats.typeName }}
-      .info-row(v-if='routeStats.bonus != null', :title='"Distance bonus multiplier"')
+      .info-row(v-if='routeStats.bonus != null', :title='$t("tip.distBonus")')
         span.k {{ $t('Bonus') }}
         span.v {{ routeStats.bonus.toFixed(2) }}x
-      .info-row(v-if='routeStats.distance != null', :title='"Scored distance"')
+      .info-row(v-if='routeStats.distance != null', :title='$t("tip.scoredDist")')
         span.k {{ $t('Distance') }}
         span.v {{ routeStats.distance.toFixed(2) }} km
-      .info-row(v-if='routeStats.points != null', :title='"Scored points"')
+      .info-row(v-if='routeStats.points != null', :title='$t("tip.scoredPoints")')
         span.k {{ $t('Points') }}
         span.v {{ routeStats.points.toFixed(2) }}
     .info(v-else-if='selectedRow.type == "point"')
       .info-title {{ pointTitle(selectedRow) }}
-      .info-row(:title='"Latitude"')
+      .info-row(:title='$t("Latitude")')
         span.k {{ $t('Lat') }}
         span.v {{ fmtDeg(selectedRow.coord.lat) }}
-      .info-row(:title='"Longitude"')
+      .info-row(:title='$t("Longitude")')
         span.k {{ $t('Lon') }}
         span.v {{ fmtDeg(selectedRow.coord.lon) }}
-      .info-row(:title='"Altitude at the matching track fix"')
+      .info-row(:title='$t("tip.altAtFix")')
         span.k {{ $t('Altitude') }}
         span.v {{ Math.round(selectedRow.coord.ele) }} m
     .info(v-else)
       .info-title {{ $t('Leg') }} {{ selectedRow.legIdx }}
-      .info-row(:title='"Distance from this point to the next"')
+      .info-row(:title='$t("tip.distToNext")')
         span.k {{ $t('Distance') }}
         span.v {{ (selectedRow.dist / 1000).toFixed(2) }} km
-      .info-row(:title='"Initial bearing"')
+      .info-row(:title='$t("tip.bearing")')
         span.k {{ $t('Bearing') }}
         span.v {{ fmtBrg(selectedRow.brg) }}
-      .info-row(:title='"Altitude at leg start"')
+      .info-row(:title='$t("tip.altLegStart")')
         span.k {{ $t('Start alt') }}
         span.v {{ Math.round(selectedRow.eleA) }} m
-      .info-row(:title='"Altitude at leg end"')
+      .info-row(:title='$t("tip.altLegEnd")')
         span.k {{ $t('End alt') }}
         span.v {{ Math.round(selectedRow.eleB) }} m
-      .info-row(:title='"Net altitude change"')
+      .info-row(:title='$t("tip.netAlt")')
         span.k {{ $t('dz') }}
         span.v {{ Math.round(selectedRow.eleB - selectedRow.eleA) }} m
 </template>

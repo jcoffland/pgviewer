@@ -42,7 +42,7 @@ export const uploadBlob = async blob => {
       const body = await put.json()
       if (body && body.code == 'too_large') {
         const mb = bytes => (bytes / 1024 / 1024).toFixed(1)
-        msg = t('shared bundle too large')
+        msg = t('share.tooLarge')
           + ' (' + mb(body.size) + ' MiB; '
           + mb(body.limit) + ' MiB)'
       } else if (body && body.error) msg = body.error
@@ -61,7 +61,7 @@ export const fetchById = async id => {
   const res = await fetch(objectUrl(id))
   if (!res.ok) {
     if (res.status == 404)
-      throw new Error(t('the shared file is no longer available (it may have expired)'))
+      throw new Error(t('share.expired'))
     throw new Error('failed to load shared file: HTTP ' + res.status)
   }
   return await res.blob()
