@@ -12,8 +12,8 @@
 // without breaking the page.
 
 import {markRaw, ref}      from 'vue'
-import {loadInWorker}      from '../igc/parsePool.js'
-import {Track}             from '../igc/track.js'
+import {loadInWorker}      from '../analysis/analysisPool.js'
+import {Track}             from '../analysis/track.js'
 import {pack, unpack}      from '../share/bundle.js'
 import {uploadBlob, fetchById} from '../share/backend.js'
 import * as igcStore       from '../util/igcStore.js'

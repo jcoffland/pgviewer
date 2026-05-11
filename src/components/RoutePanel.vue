@@ -1,6 +1,6 @@
 <script>
 import {currentLang} from '../i18n/index.js'
-import {Coord}       from '../igc/coord.js'
+import {Coord}       from '../analysis/coord.js'
 import {TYPE_ICONS}  from '../icons/typeIcons.js'
 
 

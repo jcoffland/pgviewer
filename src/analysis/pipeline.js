@@ -1,11 +1,15 @@
-// Worker-side IGC pipeline. Steps:
+// IGC analysis pipeline. Steps:
 //   1. IGCParser.parse(text) — full-resolution fixes (used as-is by the
 //      XC scoring solver elsewhere)
 //   2. fuse pressure + GPS altitude per fix
 //   3. Kalman outlier filter (Track._filter, applied here so decimation
 //      operates on already-clean data)
-//   4. Douglas-Peucker decimation in 3D (lat/lon/ele in meters)
-//   5. construct Track from the small clean set
+//   4. construct Track from the clean fixes (this triggers thermal /
+//      glide / dive segmentation, climb/speed/TEC derivation, bounds)
+//   5. wind estimation per active WindModel
+//   6. circle membership detection (used by thermal-core fits)
+//   7. thermal-core estimation per active ThermalModel
+//   8. Douglas-Peucker decimation in 3D (lat/lon/ele in meters)
 //
 // After this pipeline the Track's resolution IS the rendered/hover
 // resolution; there's no separate render index.
@@ -37,17 +41,18 @@ const CORE_FIELD_KEYS = ['coreX', 'coreY', 'coreStrength',
 const WIND_FIELD_KEYS = ['windX', 'windY', 'windVar', 'airSpeed']
 
 
-// Parse the full text of an IGC file and return a Track.
-export const parseIgc = (text, filename = null) => {
+// Parse the full text of an IGC file, run the analysis pipeline, and
+// return a Track.
+export const analyzeIgc = (text, filename = null) => {
   const parsed = IGCParser.parse(text, {lenient: true})
-  return trackFromParsed(parsed, filename)
+  return analyzeTrack(parsed, filename)
 }
 
 
-// Build a Track from an already-parsed igc-parser result. Used in the
-// worker so the same parsed object can be passed to the XC solver
-// without re-tokenizing the IGC text.
-export const trackFromParsed = (parsed, filename = null) => {
+// Run the analysis pipeline on an already-parsed igc-parser result.
+// Used in the worker so the same parsed object can be passed to the
+// XC solver without re-tokenizing the IGC text.
+export const analyzeTrack = (parsed, filename = null) => {
   const fixes = parsed.fixes || []
   if (!fixes.length) throw new Error('no B records in IGC file')
 

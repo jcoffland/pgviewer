@@ -1,9 +1,9 @@
-// Worker pool driving parseWorker.js. One job per IGC file: parse,
+// Worker pool driving analysisWorker.js. One job per IGC file: parse,
 // analyze, and score; returns everything together. Spreads jobs across
 // up to MAX_WORKERS workers; queues further jobs when all are busy.
 
 import {Track} from './track.js'
-import ParseWorker from './parseWorker.js?worker'
+import AnalysisWorker from './analysisWorker.js?worker'
 
 const MAX_WORKERS = Math.min(navigator.hardwareConcurrency || 2, 4)
 
@@ -38,7 +38,7 @@ const onError = err => {
 
 
 const spawn = () => {
-  const worker = new ParseWorker()
+  const worker = new AnalysisWorker()
   worker.onmessage = onMessage
   worker.onerror   = onError
   const entry = {worker, idle: true}

@@ -6,7 +6,7 @@ import {
   Cartesian2, Cartesian3, Color, Entity, HeightReference,
   HorizontalOrigin, LabelStyle, VerticalOrigin,
 } from 'cesium'
-import {circleCoords}  from '../../igc/coord.js'
+import {circleCoords}  from '../../analysis/coord.js'
 import {WAYPOINT_ICON} from '../../icons/routeIcons.js'
 import {entityAdapter} from '../sceneGroup.js'
 import {Group}         from '../group.js'

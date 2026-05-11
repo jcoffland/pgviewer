@@ -3,7 +3,7 @@
 // score, takeoff} or {id, ok: false, error}.
 
 import IGCParser            from 'igc-parser'
-import {trackFromParsed}    from './parser.js'
+import {analyzeTrack}       from './pipeline.js'
 import {trailingAvgSpeeds}  from './avgSpeed.js'
 import {computeScore}       from '../score/score.js'
 import {findNearestTakeoff} from '../sites/index.js'
@@ -13,7 +13,7 @@ self.onmessage = async e => {
   const {id, name, text} = e.data
   try {
     const parsed    = IGCParser.parse(text, {lenient: true})
-    const track     = trackFromParsed(parsed, name)
+    const track     = analyzeTrack(parsed, name)
     const avgSpeeds = trailingAvgSpeeds(track, 300)
     const score     = await computeScore(parsed)
     const takeoff   = track.lat.length
