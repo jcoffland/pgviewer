@@ -39,6 +39,22 @@ export default {
       get() { return this.thermalModel },
       set(v) { this.$emit('update:thermalModel', v) },
     },
+    // Single slider drives both display.trailMode and display.trailWindowS:
+    // 0 = off (preserves the last non-zero window so toggling back on
+    // restores the prior value), > 0 = on at that window.
+    trailValue: {
+      get() {
+        return this.display.trailMode ? this.display.trailWindowS : 0
+      },
+      set(v) {
+        const n = Number(v)
+        if (n <= 0) this.display.trailMode = false
+        else {
+          this.display.trailWindowS = n
+          this.display.trailMode    = true
+        }
+      },
+    },
   },
 }
 </script>
@@ -94,23 +110,22 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
         input(type='checkbox', v-model='display.onlySelected')
         span.lbl {{ $t('Show only selected') }}
         kbd.key O
-      label.option(:title='"Hide thermal cylinder bodies; show only the colored core lines (toggle with T)"')
+      label.option(:title='"Hide thermal cylinder bodies; show only the colored core lines (toggle with C)"')
         input(type='checkbox', v-model='display.onlyCores')
         span.lbl {{ $t('Show only cores') }}
-        kbd.key T
-      label.option(:title='"Show the per-pilot dot at the hover-time position"')
+        kbd.key C
+      label.option(:title='"Show the per-pilot dot at the hover-time position (toggle with D)"')
         input(type='checkbox', v-model='display.dot')
         span.lbl {{ $t('Show pilot dot') }}
-      label.option(:title='"Render only the part of each track within ±window seconds of the hover time, fading at the ends"')
-        input(type='checkbox', v-model='display.trailMode')
-        span.lbl {{ $t('Trail mode') }}
-      label.option(:title='"Render Lagrangian parcel projections from each lifting fix in a thermal: a short line through the fix extrapolated by the local wind and the fix\'s lift, fading with confidence over ±60 s"')
+        kbd.key D
+      label.option(:title='"Render Lagrangian parcel projections from each lifting fix in a thermal: a short line through the fix extrapolated by the local wind and the fix\'s lift, fading with confidence over ±60 s (toggle with T)"')
         input(type='checkbox', v-model='display.thermalTraces')
         span.lbl {{ $t('Show thermal traces') }}
-    .trail-row(v-if='display.trailMode', :title='"Half-width of the visible trail in seconds"')
-      span.lbl {{ $t('Trail window') }}
-      input(type='range', min='5', max='300', step='5', v-model.number='display.trailWindowS')
-      span.val {{ display.trailWindowS }}s
+        kbd.key T
+      .trail-option(:title='"Render only the part of each track within ±window seconds of the hover time, fading at the ends. 0 = off."')
+        span.lbl {{ $t('Track trail') }}
+        input(type='range', min='0', max='900', step='5', v-model.number='trailValue')
+        span.val {{ trailValue ? trailValue + 's' : $t('Off') }}
 
   section
     h3 {{ $t('Thermal model') }}
@@ -191,15 +206,14 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
     align-items center
     gap 6px
 
-  .trail-row
+  .trail-option
     display flex
     align-items center
     gap 6px
-    margin-top 6px
+    font-size 13px
 
     .lbl
       flex 0 0 auto
-      font-size 13px
 
     input[type=range]
       flex 1

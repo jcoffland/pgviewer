@@ -232,8 +232,18 @@ export default {
         return
       }
 
-      if (e.key == 't' || e.key == 'T') {
+      if (e.key == 'c' || e.key == 'C') {
         this.display.onlyCores = !this.display.onlyCores
+        e.preventDefault()
+        return
+      }
+      if (e.key == 'd' || e.key == 'D') {
+        this.display.dot = !this.display.dot
+        e.preventDefault()
+        return
+      }
+      if (e.key == 't' || e.key == 'T') {
+        this.display.thermalTraces = !this.display.thermalTraces
         e.preventDefault()
         return
       }
