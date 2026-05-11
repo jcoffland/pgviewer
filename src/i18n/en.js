@@ -117,35 +117,37 @@ export default {
   // About dialog body. Plain HTML; rendered with v-html.
   about: `
     <h4>What it is</h4>
-    <p>A 3D viewer for paragliding flight tracks (IGC files). Tracks render
-       on a satellite globe with terrain.</p>
+    <p>A 3D viewer for paragliding IGC tracks. Satellite globe with terrain
+       plus a hover-synced altitude chart, per-flight analysis, and
+       side-by-side multi-flight comparison.</p>
 
-    <h4>Loading tracks</h4>
-    <p>Drag and drop one or more IGC files into the side panel, or click
-       to choose.</p>
+    <h4>Bottom panel</h4>
+    <p><b>Altitude</b> shows the chart for every loaded flight.
+       <b>Analysis</b> lists detected thermals, glides, and dives with
+       per-segment stats — selecting an item flies the camera to it.
+       <b>Route</b> shows the scored XC route; <b>Task</b> shows the
+       declared task when the IGC carries one.</p>
 
-    <h4>Coloring tracks</h4>
-    <p>Use the dropdown under each loaded track to color by climb rate,
-       altitude, energy, ground speed, time, or solid color. Hidden
-       removes the polyline while keeping marks and analysis visible.</p>
+    <h4>Thermal models</h4>
+    <p>Three core models (<i>flow</i>, <i>tgrad</i>, <i>whar</i>) estimate
+       every thermal's position, radius, and strength. Press <b>1</b>–<b>9</b>
+       to switch active model. Cores render as colored cylinders; <b>C</b>
+       hides the cylinder bodies and shows only the core lines.</p>
 
-    <h4>Settings and view</h4>
-    <p>The gear icon toggles layers (shadow, altitude/time marks,
-       waypoints) and analysis overlays (thermals, glides, dives). The
-       crosshair button frames all loaded tracks; double-click the
-       altitude chart to frame the current hover positions.</p>
+    <h4>Controls</h4>
+    <p>Drag IGC files into the side panel to load. Left-drag pans,
+       scroll/right-drag zooms, middle-drag (or Ctrl + left-drag) rotates.
+       The crosshair frames all tracks; double-click the chart to frame
+       the current hover position.</p>
 
-    <h4>Mouse controls</h4>
-    <p>Left-drag pans the view. Right-drag or scroll wheel zooms.
-       Middle-drag (or Ctrl + left-drag) tilts and rotates the camera.</p>
-
-    <h4>Hover and altitude chart</h4>
-    <p>Hover the altitude chart to see each pilot's position on the globe.
-       The hover persists when the cursor leaves the chart.</p>
+    <h4>Hotkeys</h4>
+    <p><b>S</b> shadow · <b>O</b> solo selected · <b>C</b> only cores ·
+       <b>D</b> pilot dot · <b>T</b> thermal traces ·
+       <b>1</b>–<b>9</b> thermal model ·
+       <b>↑↓</b> step rows · <b>←→</b> orbit camera</p>
 
     <h4>Sharing</h4>
-    <p>Create shareable link uploads the loaded tracks to deduplicated
-       storage and produces a URL that opens the same set of tracks for
-       anyone with the link.</p>
+    <p><i>Create shareable link</i> bundles the loaded tracks into a URL
+       anyone can open.</p>
   `,
 }

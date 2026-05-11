@@ -258,41 +258,40 @@ export default {
 
   about: `
     <h4>Cos'è</h4>
-    <p>Un visualizzatore 3D per tracce di volo in parapendio (file IGC).
-       Le tracce vengono mostrate su un globo satellitare con il
-       terreno.</p>
+    <p>Un visualizzatore 3D per tracce IGC di parapendio. Globo satellitare
+       con terreno e grafico delle quote sincronizzato all'hover, analisi
+       per ogni volo e confronto fianco-a-fianco di più voli.</p>
 
-    <h4>Caricare le tracce</h4>
-    <p>Trascina uno o più file IGC nel pannello laterale, oppure fai clic
-       per scegliere.</p>
+    <h4>Pannello inferiore</h4>
+    <p><b>Quota</b> mostra il grafico di ogni volo caricato.
+       <b>Analisi</b> elenca termiche, planate e picchiate rilevate con
+       statistiche per segmento — selezionando un elemento la camera vi
+       si porta. <b>Percorso</b> mostra il percorso XC punteggiato;
+       <b>Task</b> mostra il task dichiarato quando l'IGC ne contiene
+       uno.</p>
 
-    <h4>Colorare le tracce</h4>
-    <p>Usa il menu a tendina sotto ogni traccia caricata per colorare in
-       base al rateo di salita, alla quota, all'energia, alla velocità al
-       suolo, al tempo o a tinta unita. "Nascosto" rimuove il tracciato
-       mantenendo visibili indicatori e analisi.</p>
+    <h4>Modelli di termica</h4>
+    <p>Tre modelli di nucleo (<i>flow</i>, <i>tgrad</i>, <i>whar</i>)
+       stimano posizione, raggio e forza di ogni termica. Premi
+       <b>1</b>–<b>9</b> per cambiare modello attivo. I nuclei sono
+       cilindri colorati; <b>C</b> nasconde i corpi dei cilindri e mostra
+       solo le linee dei nuclei.</p>
 
-    <h4>Impostazioni e vista</h4>
-    <p>L'icona dell'ingranaggio attiva i livelli (ombra, indicatori di
-       quota/temporali, punti di rotta) e gli strati di analisi
-       (termiche, planate, picchiate). Il pulsante a mirino inquadra
-       tutte le tracce caricate; doppio clic sul grafico delle quote per
-       inquadrare i punti correnti.</p>
+    <h4>Controlli</h4>
+    <p>Trascina file IGC nel pannello laterale per caricare. Trascina con
+       il sinistro per spostare la vista, rotella/destro per zoomare,
+       centrale (o Ctrl + sinistro) per ruotare. Il mirino inquadra tutte
+       le tracce; doppio clic sul grafico delle quote inquadra la
+       posizione dell'hover.</p>
 
-    <h4>Controlli del mouse</h4>
-    <p>Trascina con il tasto sinistro per spostarti. Trascina con il
-       tasto destro o usa la rotella per zoomare. Trascina con il tasto
-       centrale (o Ctrl + tasto sinistro) per inclinare e ruotare la
-       camera.</p>
-
-    <h4>Cursore e grafico delle quote</h4>
-    <p>Passa il cursore sul grafico delle quote per vedere la posizione
-       di ogni pilota sul globo. Il cursore rimane visibile quando il
-       mouse esce dal grafico.</p>
+    <h4>Scorciatoie</h4>
+    <p><b>S</b> ombra · <b>O</b> solo selezionata · <b>C</b> solo nuclei ·
+       <b>D</b> punto pilota · <b>T</b> tracce termiche ·
+       <b>1</b>–<b>9</b> modello termica ·
+       <b>↑↓</b> scorri elenco · <b>←→</b> ruota camera</p>
 
     <h4>Condivisione</h4>
-    <p>"Crea link condivisibile" carica le tracce caricate in uno
-       storage deduplicato e produce un URL che apre lo stesso set di
-       tracce per chiunque abbia il link.</p>
+    <p><i>Crea link condivisibile</i> raggruppa le tracce caricate in un
+       URL che chiunque può aprire.</p>
   `,
 }

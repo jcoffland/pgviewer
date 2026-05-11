@@ -258,39 +258,39 @@ export default {
 
   about: `
     <h4>Was es ist</h4>
-    <p>Ein 3D-Viewer für Gleitschirm-Flugtracks (IGC-Dateien). Tracks
-       werden auf einem Satellitenglobus mit Gelände angezeigt.</p>
+    <p>Ein 3D-Viewer für Gleitschirm-IGC-Tracks. Satellitenglobus mit
+       Gelände plus hover-synchronisiertes Höhendiagramm, Auswertung pro
+       Flug und Mehrflug-Vergleich nebeneinander.</p>
 
-    <h4>Tracks laden</h4>
-    <p>Eine oder mehrere IGC-Dateien in das Seitenpanel ziehen, oder zum
-       Auswählen klicken.</p>
+    <h4>Untere Leiste</h4>
+    <p><b>Höhe</b> zeigt das Diagramm für jeden geladenen Flug.
+       <b>Auswertung</b> listet erkannte Thermiken, Gleitstrecken und
+       Sturzflüge mit Statistiken pro Segment — ein Eintrag fliegt die
+       Kamera dorthin. <b>Route</b> zeigt die gewertete XC-Route;
+       <b>Aufgabe</b> zeigt die deklarierte Aufgabe, falls vorhanden.</p>
 
-    <h4>Tracks einfärben</h4>
-    <p>Über das Dropdown-Menü unter jedem geladenen Track lässt sich die
-       Färbung nach Steigrate, Höhe, Energie, Geschwindigkeit, Zeit oder
-       einfarbig wählen. "Ausgeblendet" entfernt die Linie, während
-       Marken und Analyse sichtbar bleiben.</p>
+    <h4>Thermikmodelle</h4>
+    <p>Drei Kernmodelle (<i>flow</i>, <i>tgrad</i>, <i>whar</i>) schätzen
+       Position, Radius und Stärke jeder Thermik. <b>1</b>–<b>9</b>
+       wechselt das aktive Modell. Kerne werden als farbige Zylinder
+       gezeichnet; <b>C</b> blendet die Zylinderkörper aus und zeigt nur
+       die Kernlinien.</p>
 
-    <h4>Einstellungen und Ansicht</h4>
-    <p>Das Zahnrad-Symbol schaltet Ebenen (Schatten, Höhen-/Zeitmarken,
-       Wegpunkte) und Analyse-Overlays (Thermik, Gleitstrecken,
-       Sturzflüge) um. Die Fadenkreuz-Schaltfläche rahmt alle geladenen
-       Tracks; Doppelklick auf das Höhendiagramm rahmt die aktuellen
-       Cursor-Positionen.</p>
+    <h4>Steuerung</h4>
+    <p>IGC-Dateien in das Seitenpanel ziehen, um zu laden. Linke
+       Maustaste verschiebt die Ansicht, Mausrad/rechte Maustaste zoomt,
+       mittlere Maustaste (oder Strg + linke Maustaste) dreht.
+       Die Fadenkreuz-Schaltfläche rahmt alle Tracks; Doppelklick auf das
+       Höhendiagramm rahmt die aktuelle Cursor-Position.</p>
 
-    <h4>Maussteuerung</h4>
-    <p>Linke Maustaste ziehen verschiebt die Ansicht. Rechte Maustaste
-       ziehen oder Mausrad zoomt. Mittlere Maustaste ziehen (oder
-       Strg + linke Maustaste) neigt und dreht die Kamera.</p>
-
-    <h4>Cursor und Höhendiagramm</h4>
-    <p>Mit der Maus über das Höhendiagramm fahren, um die Position jedes
-       Piloten auf dem Globus zu sehen. Der Cursor bleibt erhalten, wenn
-       die Maus das Diagramm verlässt.</p>
+    <h4>Tastenkürzel</h4>
+    <p><b>S</b> Schatten · <b>O</b> nur ausgewählten · <b>C</b> nur Kerne ·
+       <b>D</b> Pilotenpunkt · <b>T</b> Thermikspuren ·
+       <b>1</b>–<b>9</b> Thermikmodell ·
+       <b>↑↓</b> Liste durchgehen · <b>←→</b> Kamera drehen</p>
 
     <h4>Teilen</h4>
-    <p>"Teilbaren Link erstellen" lädt die geladenen Tracks in einen
-       deduplizierten Speicher hoch und erzeugt eine URL, die dieselben
-       Tracks für jeden mit dem Link öffnet.</p>
+    <p><i>Teilbaren Link erstellen</i> bündelt die geladenen Tracks in
+       eine URL, die jeder öffnen kann.</p>
   `,
 }

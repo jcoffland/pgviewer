@@ -258,38 +258,38 @@ export default {
 
   about: `
     <h4>Mikä tämä on</h4>
-    <p>3D-katselin liitovarjolennoille (IGC-tiedostot). Reitit näkyvät
-       satelliittikartalla maaston päällä.</p>
+    <p>3D-katselin liitovarjon IGC-tracksille. Satelliittipallo maastolla
+       sekä osoittimeen synkronoitu korkeuskaavio, lentokohtainen analyysi
+       ja monen lennon vertailu rinnakkain.</p>
 
-    <h4>Reittien lataaminen</h4>
-    <p>Pudota yksi tai useampi IGC-tiedosto sivupaneeliin tai napsauta
-       valitaksesi.</p>
+    <h4>Alapaneeli</h4>
+    <p><b>Korkeus</b> näyttää kaavion jokaiselle ladatulle lennolle.
+       <b>Analyysi</b> luettelee havaitut termiikit, liidot ja syöksyt
+       segmenttitilastojen kanssa — kohteen valinta lentää kameran sinne.
+       <b>Reitti</b> näyttää pisteytetyn XC-reitin; <b>Tehtävä</b>
+       näyttää ilmoitetun tehtävän, jos IGC sisältää sellaisen.</p>
 
-    <h4>Reittien värittäminen</h4>
-    <p>Käytä jokaisen ladatun reitin alla olevaa pudotusvalikkoa
-       värittääksesi nousunopeuden, korkeuden, energian, maanopeuden,
-       ajan tai yksivärisen mukaan. "Piilotettu" poistaa reittiviivan
-       mutta säilyttää merkit ja analyysin näkyvissä.</p>
+    <h4>Termiikkimallit</h4>
+    <p>Kolme ydinmallia (<i>flow</i>, <i>tgrad</i>, <i>whar</i>) arvioivat
+       jokaisen termiikin sijainnin, säteen ja voimakkuuden. Paina
+       <b>1</b>–<b>9</b> vaihtaaksesi aktiivista mallia. Ytimet piirtyvät
+       värillisinä sylintereinä; <b>C</b> piilottaa sylinterien rungot ja
+       näyttää vain ydinviivat.</p>
 
-    <h4>Asetukset ja näkymä</h4>
-    <p>Hammasrataskuvake vaihtaa tasoja (varjo, korkeus-/aikamerkit,
-       reittipisteet) ja analyysitasoja (termiikit, liidot, syöksyt).
-       Tähtäin-painike rajaa kaikki ladatut reitit; tuplaklikkaa
-       korkeuskaaviota rajataksesi nykyiset osoitinpisteet.</p>
+    <h4>Ohjaus</h4>
+    <p>Pudota IGC-tiedostot sivupaneeliin ladataksesi. Vasen veto liikuttaa
+       näkymää, rulla/oikea veto zoomaa, keskimmäinen veto (tai
+       Ctrl + vasen veto) kiertää. Tähtäin rajaa kaikki reitit;
+       tuplaklikkaus korkeuskaaviolla rajaa osoittimen sijainnin.</p>
 
-    <h4>Hiiren ohjaus</h4>
-    <p>Vasen veto liikuttaa näkymää. Oikea veto tai rullaaminen zoomaa.
-       Keskimmäinen veto (tai Ctrl + vasen veto) kallistaa ja kiertää
-       kameraa.</p>
-
-    <h4>Osoitin ja korkeuskaavio</h4>
-    <p>Vie hiiri korkeuskaavion päälle nähdäksesi kunkin lentäjän
-       sijainnin maapallolla. Osoitin pysyy paikallaan, kun hiiri poistuu
-       kaaviolta.</p>
+    <h4>Pikanäppäimet</h4>
+    <p><b>S</b> varjo · <b>O</b> vain valittu · <b>C</b> vain ytimet ·
+       <b>D</b> lentäjäpiste · <b>T</b> termiikkijäljet ·
+       <b>1</b>–<b>9</b> termiikkimalli ·
+       <b>↑↓</b> selaa listaa · <b>←→</b> kierrä kameraa</p>
 
     <h4>Jakaminen</h4>
-    <p>"Luo jaettava linkki" lataa ladatut reitit deduplikoituun
-       varastoon ja tuottaa URL:n, joka avaa samat reitit kenelle
-       tahansa, jolla on linkki.</p>
+    <p><i>Luo jaettava linkki</i> pakkaa ladatut reitit URL:ksi, jonka
+       kuka tahansa voi avata.</p>
   `,
 }
