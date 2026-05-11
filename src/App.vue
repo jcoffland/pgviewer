@@ -66,7 +66,11 @@ export default {
         settingsOpen:   false,
         // null | {state: 'uploading'} | {state: 'ok', url} | {state: 'error', msg}
         shareDialog:    null,
-        collapsedSide:  false,
+        // Collapse the side panel by default on narrow screens (mobile
+        // portrait): it eats too much of the viewer area, and the user
+        // can expand it via the strip handle once the guide is closed.
+        collapsedSide:  typeof window != 'undefined'
+                        && window.innerWidth <= 768,
         collapsedChart: false,
       },
 
@@ -90,6 +94,9 @@ export default {
       mode2D:          false,
       flightSort:      DEFAULT_FLIGHT_SORT,
       hoverTime:       null,    // unix seconds; chart→viewer cursor sync
+      // Active bottom-panel tab. Lifted from BottomPanel so the URL
+      // writer can persist it across reloads.
+      bottomTab:       'altitude',
       // Which 3D layer groups to show. Driven by the active bottom-
       // panel tab; BottomPanel emits @update:tab-layers when its tab
       // changes, with the initial value firing at mount.
@@ -120,6 +127,10 @@ export default {
     // the IGC store survives browser cleanup. Fire-and-forget; some
     // browsers grant silently, others may prompt or refuse.
     if (navigator.storage?.persist) navigator.storage.persist().catch(() => {})
+    // Suppress URL writes during bootstrap + applyUrlState so initial
+    // auto-selection (first flight gets selected) doesn't clobber the
+    // params we're about to read.
+    this._urlReady = false
     this.bootstrap()
   },
 
@@ -142,6 +153,15 @@ export default {
     sortedFlights() { return this.flightCollection.sorted(this.flightSort) },
 
     selectedFlight() { return this.flightCollection.selectedFlight },
+
+    // Single string capturing everything the URL encodes. The watcher
+    // on this runs writeUrl() once per coalesced state change.
+    urlSig() {
+      const s = this.selected
+      return [this.selectedFlightId, this.bottomTab,
+              s.metricKind, s.thermal, s.glide, s.dive,
+              s.routeLeg, s.waypoint].join('|')
+    },
   },
 
   watch: {
@@ -162,6 +182,11 @@ export default {
       this.$refs.viewerArea?.rebuildThermals()
       this.$refs.viewerArea?.showMessage(`Thermal model: ${name}`)
     },
+
+    // URL state — rewrite the query string whenever any addressable
+    // selection changes. Aggregated into one watcher via urlSig so a
+    // single string compare gates the work.
+    urlSig() { this.writeUrl() },
   },
 
   methods: {
@@ -192,10 +217,88 @@ export default {
       } else {
         await this.flightCollection.loadFromStore()
       }
+      // Apply ?track=…&tab=…&item=… from the URL after the flight set
+      // is in place. Then unfreeze the URL writer.
+      this.applyUrlState()
+      await this.$nextTick()
+      this._urlReady = true
       // No share-bundle to load and nothing restored from IndexedDB —
       // first-time visitor or empty store. Show the guide so they
       // know how to get started.
       if (!this.flights.length) this.ui.guideOpen = true
+    },
+
+
+    // ---- URL navigation state ----
+
+    // Write ?track=…&tab=…&item=… reflecting the current selection.
+    // Hash (#v1=…) is preserved untouched so share-links keep working.
+    // Suppressed until after bootstrap so initial auto-select doesn't
+    // overwrite incoming URL state.
+    writeUrl() {
+      if (!this._urlReady) return
+      const params = new URLSearchParams()
+      if (this.selectedFlightId != null)
+        params.set('track', String(this.selectedFlightId))
+      if (this.bottomTab != 'altitude')
+        params.set('tab', this.bottomTab)
+      const item = this.urlItem()
+      if (item) params.set('item', item)
+      const search = params.toString()
+      const url = location.pathname +
+                  (search ? '?' + search : '') +
+                  location.hash
+      history.replaceState(null, '', url)
+    },
+
+    // Encode the active selection (for the current tab) as
+    // '<kind>-<idx>'. Altitude tab and unset selections return null.
+    urlItem() {
+      const s = this.selected
+      if (this.bottomTab == 'metrics' && s.metricKind
+          && 0 <= s[s.metricKind])
+        return `${s.metricKind}-${s[s.metricKind]}`
+      if (this.bottomTab == 'route' && 0 <= s.routeLeg)
+        return `leg-${s.routeLeg}`
+      if (this.bottomTab == 'task'  && 0 <= s.waypoint)
+        return `waypoint-${s.waypoint}`
+      return null
+    },
+
+    // Inverse of writeUrl: read URL params and apply selection + tab +
+    // fly-to. Called once after bootstrap completes.
+    applyUrlState() {
+      const params = new URLSearchParams(location.search)
+      const trackStr = params.get('track')
+      const tabStr   = params.get('tab')
+      const itemStr  = params.get('item')
+
+      if (trackStr) {
+        const id = parseInt(trackStr, 10)
+        if (Number.isFinite(id) &&
+            this.flights.some(f => f.id == id))
+          this.flightCollection.select(id)
+      }
+      if (tabStr && ['altitude','metrics','route','task'].indexOf(tabStr) >= 0)
+        this.bottomTab = tabStr
+
+      if (!itemStr) return
+      const dash = itemStr.lastIndexOf('-')
+      if (dash < 0) return
+      const kind = itemStr.slice(0, dash)
+      const idx  = parseInt(itemStr.slice(dash + 1), 10)
+      if (!Number.isFinite(idx) || idx < 0) return
+
+      // Map URL kind → `selected` field name.
+      const selKey = kind == 'leg' ? 'routeLeg' : kind
+      const isMetric = ['thermal', 'glide', 'dive'].indexOf(kind) >= 0
+      const patch = {...this.selected, [selKey]: idx}
+      if (isMetric) patch.metricKind = kind
+      this.selected = patch
+
+      // Fly the camera. Use the renderer's own kind keys (routeLeg for
+      // 'leg', waypoint for 'waypoint').
+      this.$nextTick(() => this.flyToItem(selKey, idx))
     },
 
 
@@ -352,6 +455,7 @@ export default {
     :hover-time='hoverTime',
     :selected='selected',
     :thermal-model='flightCollection.thermalModelName.value',
+    v-model:tab='bottomTab',
     @update:collapsed='ui.collapsedChart = $event',
     @update:tab-layers='tabLayers = $event',
     @update:selected='selected = $event',

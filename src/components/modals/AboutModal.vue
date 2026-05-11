@@ -5,6 +5,10 @@ export default {
   name: 'AboutModal',
   components: {BaseModal},
   emits: ['close'],
+  data() {
+    // Injected at build time by vite.config.js define.
+    return {version: __PGVIEW_VERSION__}
+  },
 }
 </script>
 
@@ -14,6 +18,7 @@ base-modal(modal-class='about-modal', @close='$emit("close")')
   .about-header
     span.about-icon 🪂
     .modal-title PG Viewer
+    .about-version Version {{ version }}
   .about-body(v-html='$t("about")')
   .about-author Joseph Coffland
   .modal-actions
@@ -35,6 +40,13 @@ base-modal(modal-class='about-modal', @close='$emit("close")')
       font-size 32px
       line-height 1
       flex-shrink 0
+
+    .about-version
+      margin-left auto
+      font-size 11px
+      color #888
+      font-weight 400
+      letter-spacing 0.3px
 
   .about-body
     font-size 13px

@@ -778,7 +778,11 @@ export default {
   .chart-wrap
     flex 1
     position relative
-    min-width 0
+    // Reserve enough room for uPlot to lay out cleanly. When the
+    // panel is narrower than this, the secondary columns (info /
+    // legend) are hidden by the media queries below so the chart
+    // still has space.
+    min-width 200px
     border-right 1px solid #333
 
     .container
@@ -815,4 +819,20 @@ export default {
         text-align right
         font-variant-numeric tabular-nums
         color #ddd
+
+// Responsive: at mobile widths, drop the chart and legend together.
+// A 200-px-wide chart with no legend is barely legible, while the
+// per-item info box still carries the metric's key stats. The other
+// bottom-panel tabs (Route, Task, Altitude) lay out fine on narrow
+// screens and don't need this treatment.
+@media (max-width: 768px)
+  .metrics-panel
+    .chart-wrap, .legend
+      display none
+
+    // Let the info box take the freed horizontal space, scrolling
+    // when it has more rows than fit (e.g. the global stats block).
+    .info
+      flex 1
+      overflow-y auto
 </style>

@@ -64,17 +64,18 @@ export default {
     hoverTime:    {type: Number, default: null},
     selected:     {type: Object, required: true},
     thermalModel: {type: String, default: ''},
+    // v-model:tab — currently-active bottom-panel tab id
+    // ('altitude' | 'metrics' | 'route' | 'task'). Lifted into the
+    // parent so URL state can reflect it.
+    tab:          {type: String, default: 'altitude'},
   },
 
-  emits: ['hover', 'update:collapsed', 'update:tabLayers',
+  emits: ['hover', 'update:collapsed', 'update:tab', 'update:tabLayers',
           'update:selected',
           'zoom-to-fit', 'fly-to-item', 'orbit'],
 
   data() {
-    return {
-      activeTab: 'altitude',
-      TABS,
-    }
+    return {TABS}
   },
 
   watch: {
@@ -85,7 +86,7 @@ export default {
         // no declared task while the Task tab was active), fall back
         // to Altitude. Altitude is always present.
         if (!tabs.some(t => t.id == this.activeTab))
-          this.activeTab = 'altitude'
+          this.$emit('update:tab', 'altitude')
       },
     },
     // Emit the layer-visibility patch every time the active tab
@@ -98,6 +99,8 @@ export default {
   },
 
   computed: {
+    activeTab() { return this.tab },
+
     selectedFlight() {
       if (this.selectedId == null) return null
       return this.flights.find(f => f.id == this.selectedId) || null
@@ -123,7 +126,7 @@ export default {
   methods: {
     onHover(t)  {this.$emit('hover', t)},
     onZoom()    {this.$emit('zoom-to-fit')},
-    setTab(tab) {this.activeTab = tab},
+    setTab(tab) {this.$emit('update:tab', tab)},
 
     setSelected(kind, idx) {
       this.$emit('update:selected', {...this.selected, [kind]: idx})
@@ -139,7 +142,7 @@ export default {
     // kinds without a tab association.
     switchToTabFor(kind) {
       const tab = KIND_TO_TAB[kind]
-      if (tab) this.activeTab = tab
+      if (tab) this.$emit('update:tab', tab)
     },
 
     // 3D-view click on an indexed item. Forwarded by the parent from

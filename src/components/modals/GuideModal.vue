@@ -15,6 +15,10 @@ export default {
   name: 'GuideModal',
   components: {BaseModal, FileDropzone},
   emits: ['close', 'files'],
+  data() {
+    // Injected at build time by vite.config.js define.
+    return {version: __PGVIEW_VERSION__}
+  },
 }
 </script>
 
@@ -24,6 +28,7 @@ base-modal(modal-class='guide-modal', :dismissible='false', @close='$emit("close
   .guide-header
     span.guide-icon 🪂
     .guide-title PG Viewer
+    .guide-version Version {{ version }}
   .guide-tagline {{ $t('guide.tagline') }}
 
   file-dropzone.guide-dropzone(@files='$emit("files", $event)')
@@ -60,6 +65,13 @@ base-modal(modal-class='guide-modal', :dismissible='false', @close='$emit("close
     .guide-title
       font-size 16px
       font-weight 600
+
+    .guide-version
+      margin-left auto
+      font-size 11px
+      color #888
+      font-weight 400
+      letter-spacing 0.3px
 
   .guide-tagline
     font-size 13px
