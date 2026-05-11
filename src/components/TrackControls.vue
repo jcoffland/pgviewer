@@ -1,7 +1,7 @@
 <script>
 // Left-rail track controls. Owns the outer collapsible shell — the
-// dropzone for adding IGCs, parse-error display, optional thermal-model
-// debug line — and composes TrackList + TrackDetail below them.
+// dropzone for adding IGCs, parse-error display — and composes
+// TrackList + TrackDetail below them.
 
 import FileDropzone from './FileDropzone.vue'
 import TrackList    from './TrackList.vue'
@@ -17,7 +17,6 @@ export default {
     selectedId:   {default: null},
     collapsed:    Boolean,
     parseErrors:  {type: Array, default: () => []},
-    thermalModel: {type: String, default: ''},
   },
 
   emits: [
@@ -52,8 +51,6 @@ export default {
         .errors(v-if='parseErrors.length')
           .error(v-for='e in parseErrors', :key='e.name')
             | {{ e.name }}: {{ e.msg }}
-        .debug(v-if='thermalModel')
-          | thermal: {{ thermalModel }}
 
       track-list(
         v-if='flights.length',
@@ -125,12 +122,6 @@ export default {
 
     .error
       margin-top 2px
-
-  .debug
-    margin-top 6px
-    color #888
-    font-size 11px
-    font-family monospace
 
   // Base style for the icon-only buttons used in this rail (collapse,
   // row show/hide/remove, etc.). Specific variants live with their

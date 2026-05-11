@@ -1,36 +1,70 @@
-// Tikhonov-regularized gradient triangulation, atik variant.
+// tgrad — Tikhonov-regularized gradient triangulation. Folds together
+// what used to live in grad / agrad / tik / atik:
 //
-// Differences from tikCore.js (mirrors how agrad differs from grad):
-//   - No per-thermal lift floor: every positive-netto fix contributes
-//     weighted only by its lift². Density correction handles the
-//     weak-lift-density bias the floor was previously suppressing.
-//   - Altitude-density correction in fitWindow with power 0.5
-//     (mild 1/√count weighting). Each fix's contribution to both the
-//     gradient triangulation accumulator AND the COM anchor gets divided
-//     by √(count of fixes in same altitude bin).
+// Algorithm (from grad):
+//   At each fix we fit a local plane to (px, py, netto) over a small
+//   window, giving a 2D gradient g = (∂w/∂x, ∂w/∂y) that points uphill
+//   — toward the core for any unimodal lift distribution. Each fix's
+//   gradient defines a ray from p_i in direction g_i / |g_i|. The
+//   thermal core is the point that minimises the sum of squared
+//   perpendicular distances to all rays — a standard 2×2 LSQ.
 //
-// Same regularizer as tikCore: (A + λI) c = b + λ · COM with
-// λ = sumW · ANCHOR_ALPHA. The COM anchor and the gradient triangulation
-// share the same per-fix weights, so density correction and lift² apply
-// to both.
+//   Key property vs the EKF/LSQ joint fits: position drops out of the
+//   joint W/R fit, so the W↔R degeneracy (paper §V.C, Tabor diydrones
+//   post) doesn't bite the position estimate; (xc, yc) comes from
+//   triangulation alone.
+//
+//   W and R are then *extracted* from gradient magnitudes, not refit.
+//   For the Gaussian lift profile W·exp(-ρ²/R²), |∇w| = (2ρ/R²)·w, so
+//   each fix with a usable gradient + netto contributes an R² estimate
+//   via   R² = 2·w·ρ/|∇w|.   Median across the segment for robustness.
+//   W follows: W_i = w_i · exp(ρ_i²/R²), median across fixes. Both fall
+//   back to defaults when too few usable estimates exist.
+//
+//   Pilot positions are in the air-mass frame (cumulative wind-corrected
+//   steps from the segment's first fix). Same frame the EKF/LSQ use,
+//   same netto observations.
+//
+// Per-fix weighting (from agrad):
+//   - No lift floor: every positive-netto fix contributes weighted only
+//     by its lift². Density correction handles the weak-lift-density
+//     bias that the floor was previously suppressing.
+//   - Altitude-density correction in fitWindow with power 0.5 (mild
+//     1/√count weighting). Each fix's triangulation contribution gets
+//     divided by √(count of fixes in same altitude bin), so a band the
+//     pilot lingered in for 60 s contributes less than its fix count
+//     would otherwise dictate.
+//   - WINDOW_HALF=10 and ALT_DENS_POWER=0.5 are empirical optima from a
+//     parameter sweep on the snippet validation set.
+//
+// Regularization (from atik):
+//   Solves (A + λI) c = b + λ · COM with λ = sumW · ANCHOR_ALPHA. The
+//   COM anchor and the gradient triangulation share the same per-fix
+//   weights, so density correction and lift² apply to both. This makes
+//   the position estimate robust to segments where the gradient
+//   triangulation alone is poorly conditioned (e.g. concentric circling
+//   with low gradient signal).
 
-const WINDOW_HALF      = 10
-const SLIDE_HALF       = 180
-const W_HALF           = 45
-const TUKEY_ALPHA      = 0.5
-const ANCHOR_ALPHA     = 0.5
-const MIN_WINDOW_FIXES = 5
-const MIN_GRAD_MAG     = 0.005
-const MIN_RAYS         = 4
-const R_RHO_MIN        = 15
-const W_MIN            = 0.3
-const R_FALLBACK       = 80
+import {ThermalModel} from './thermalModel.js'
+
+
+const WINDOW_HALF      = 10        // 2*N+1 fixes for per-fix gradient plane fit (~21s @ 1Hz)
+const SLIDE_HALF       = 180       // ±fixes for position triangulation window
+const W_HALF           = 45        // ±fixes for strength (W) estimation — narrow so W can vary along the climb
+const TUKEY_ALPHA      = 0.5       // outer 25% of window tapers; inner 50% flat
+const ANCHOR_ALPHA     = 0.5       // Tikhonov weight: λ = sumW · ANCHOR_ALPHA
+const MIN_WINDOW_FIXES = 5         // need this many to fit a plane
+const MIN_GRAD_MAG     = 0.005     // m/s per m; below = noise, drop ray
+const MIN_RAYS         = 4         // triangulation needs this many
+const R_RHO_MIN        = 15        // skip near-core fixes (R formula degenerate)
+const W_MIN            = 0.3       // skip negative/weak netto in R/W extraction
+const R_FALLBACK       = 80        // when extraction fails
 const R_MIN_OUT        = 20
 const R_MAX_OUT        = 500
-const R_SCALE          = 1.0
-const R_MIN_FIXES      = 3
-const ALT_BIN_M        = 10
-const ALT_DENS_POWER   = 0.5
+const R_SCALE          = 1.0       // post-hoc scaling on stored coreRadius
+const R_MIN_FIXES      = 3         // need this many estimates to take median
+const ALT_BIN_M        = 10        // altitude-density bin width
+const ALT_DENS_POWER   = 0.5       // mild 1/√count weighting
 
 const R_EARTH          = 6371000
 const MIN_FIXES        = 4
@@ -38,32 +72,24 @@ const R_VARIO          = 0.7
 const SINK_CONST       = 1.5
 
 
-export const estimateCoreATik = track => {
-  const n = track.lat.length
-  const coreX        = new Float32Array(n).fill(NaN)
-  const coreY        = new Float32Array(n).fill(NaN)
-  const coreStrength = new Float32Array(n).fill(NaN)
-  const coreRadius   = new Float32Array(n).fill(NaN)
-  const coreVar      = new Float32Array(n).fill(NaN)
-  const coreResid    = new Float32Array(n).fill(NaN)
+export class TgradModel extends ThermalModel {
+  static modelName = 'tgrad'
 
-  if (!track.thermals || !track.windX) {
-    track.coreX = coreX; track.coreY = coreY
-    track.coreStrength = coreStrength; track.coreRadius = coreRadius
-    track.coreVar = coreVar; track.coreResid = coreResid
-    return
+  estimate(track) {
+    const n      = track.lat.length
+    const fields = ThermalModel.emptyFields(n)
+    if (!track.thermals || !track.windX) {
+      ThermalModel.writeFields(track, fields)
+      return
+    }
+    const lat0    = track.lat[n >> 1]
+    const cosLat0 = Math.cos(lat0)
+    const {coreX, coreY, coreStrength, coreRadius, coreVar, coreResid} = fields
+    for (const seg of track.thermals)
+      runSegment(track, seg[0], seg[1], cosLat0,
+                 coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
+    ThermalModel.writeFields(track, fields)
   }
-
-  const lat0    = track.lat[n >> 1]
-  const cosLat0 = Math.cos(lat0)
-
-  for (const seg of track.thermals)
-    runSegment(track, seg[0], seg[1], cosLat0,
-               coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
-
-  track.coreX = coreX; track.coreY = coreY
-  track.coreStrength = coreStrength; track.coreRadius = coreRadius
-  track.coreVar = coreVar; track.coreResid = coreResid
 }
 
 

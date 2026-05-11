@@ -63,6 +63,12 @@ export class FlightCollection {
     this.loadingFiles     = ref(false)
     this.loadingShare     = ref(false)
     this.selectedFlightId = ref(null)
+    // Active thermal model name. Callers (App) initialise from
+    // localStorage and watch this ref for downstream effects (viewer
+    // rebuild, UI toast, persistence). setThermalModel() applies the
+    // model to each loaded track and updates the ref; the watcher
+    // picks up the change.
+    this.thermalModelName = ref('flow')
   }
 
 
@@ -166,6 +172,7 @@ export class FlightCollection {
           this.selectedFlightId.value = this.flights.value[0].id
         clearShareHash()
         igcStore.add(items.filter((_, i) => results[i])).catch(() => {})
+        this._refreshThermalModel()
       }
     } finally {
       this.loadingFiles.value = false
@@ -196,6 +203,7 @@ export class FlightCollection {
         this.flights.value = [...this.flights.value, ...added]
         if (this.flights.value.length == 1)
           this.selectedFlightId.value = this.flights.value[0].id
+        this._refreshThermalModel()
       }
     } finally {
       this.loadingFiles.value = false
@@ -245,6 +253,7 @@ export class FlightCollection {
         this.flights.value = [...this.flights.value, ...added]
         if (this.flights.value.length == 1)
           this.selectedFlightId.value = this.flights.value[0].id
+        this._refreshThermalModel()
       }
     } catch (e) {
       this.parseErrors.value.push({name: 'shared link', msg: e.message})
@@ -273,10 +282,46 @@ export class FlightCollection {
     return out
   }
 
+  // Select the Nth available thermal model (1-indexed) — keyboard
+  // 1..9 shortcut handler. Returns true if a model was switched to.
+  setThermalModelNum(num) {
+    const list = this.availableThermalModels()
+    const idx  = num - 1
+    if (idx < 0 || idx >= list.length) return false
+    this.setThermalModel(list[idx])
+    return true
+  }
+
+  // Set the active thermal model. Validates `name` against the
+  // currently-available list; falls back to the first available model
+  // if the requested one isn't present. Applies the model's core*
+  // fields to each loaded flight's track and updates
+  // `thermalModelName.value`. App watches that ref for downstream
+  // effects (viewer rebuild, UI toast, localStorage save).
+  setThermalModel(name) {
+    const avail = this.availableThermalModels()
+    if (avail.length && avail.indexOf(name) == -1) name = avail[0]
+    if (!name) return
+    if (this.flights.value.length) this._applyThermalModelToTracks(name)
+    this.thermalModelName.value = name
+  }
+
+  // Re-evaluate the active model after the loaded flight set has
+  // shifted. If the active model is no longer present, falls back to
+  // the first available. Otherwise re-applies (so newly-added flights
+  // pick up the right core* aliases). No-op when no flights are loaded
+  // and no fallback is needed.
+  _refreshThermalModel() {
+    const avail = this.availableThermalModels()
+    if (!avail.length) return
+    const cur = this.thermalModelName.value
+    if (avail.indexOf(cur) == -1) this.setThermalModel(avail[0])
+    else                          this.setThermalModel(cur)
+  }
+
   // Re-alias each flight's canonical core* fields to the variant
-  // matching the named model. Cheap pointer swap; cylinder/centerline
-  // rebuild is the caller's responsibility (it lives on GlobeViewer).
-  applyThermalModel(name) {
+  // matching the named model. Cheap pointer swap.
+  _applyThermalModelToTracks(name) {
     const keys = ['coreX', 'coreY', 'coreStrength', 'coreRadius',
                   'coreVar', 'coreResid']
     for (const f of this.flights.value) {

@@ -14,6 +14,12 @@ import {Maximize, Minimize, Crosshair, Settings, Info}
 import {LANGUAGES, setLang} from '../i18n/index.js'
 
 
+// How long a message stays visible before fading away. The fade
+// transition itself (see .viewer-message in <style>) overlaps with the
+// last fraction of this window.
+const MESSAGE_MS = 5000
+
+
 export default {
   name: 'ViewerArea',
   components: {
@@ -39,6 +45,12 @@ export default {
     return {
       langOpen:     false,
       isFullscreen: false,
+      // General-purpose floating one-line message at top-centre of the
+      // viewer. null = hidden. Set via showMessage(text); cleared
+      // automatically after MESSAGE_MS. Calling showMessage again
+      // replaces the text and restarts the timer.
+      message:       null,
+      _messageTimer: null,
       LANGUAGES,
     }
   },
@@ -59,6 +71,7 @@ export default {
   },
   beforeUnmount() {
     document.removeEventListener('fullscreenchange', this.onFullscreenChange)
+    if (this._messageTimer) clearTimeout(this._messageTimer)
   },
   methods: {
     // Forwarders so the parent can address the viewer as one logical
@@ -82,6 +95,18 @@ export default {
     pickLang(code) {
       setLang(code)
       this.langOpen = false
+    },
+
+    // Show a one-line message floating over the top-centre of the
+    // viewer. Auto-fades after MESSAGE_MS. Calling again replaces the
+    // text and restarts the timer.
+    showMessage(text) {
+      this.message = text
+      if (this._messageTimer) clearTimeout(this._messageTimer)
+      this._messageTimer = setTimeout(() => {
+        this.message       = null
+        this._messageTimer = null
+      }, MESSAGE_MS)
     },
   },
 }
@@ -140,6 +165,9 @@ export default {
       :title='$t("About")',
       @click='$emit("open-about")')
       info(:size='16')
+
+  transition(name='viewer-message')
+    .viewer-message(v-if='message') {{ message }}
 </template>
 
 
@@ -206,4 +234,33 @@ export default {
           &.active
             background rgba(80, 80, 100, 0.85)
             border-color #aaa
+
+  // Floating one-line message at top-centre of the viewer (e.g.
+  // "Thermal model: flow cosfit"). White text on a translucent dark
+  // pill; pop in immediately, fade out over the last half-second of
+  // the timeout window.
+  .viewer-message
+    position absolute
+    top 16px
+    left 50%
+    transform translateX(-50%)
+    z-index 20
+    pointer-events none
+    background rgba(0, 0, 0, 0.6)
+    color #fff
+    padding 8px 16px
+    border-radius 4px
+    font-size 13px
+    white-space nowrap
+    box-shadow 0 2px 6px rgba(0, 0, 0, 0.4)
+
+  .viewer-message-enter-active
+    transition opacity 0.2s ease-out
+
+  .viewer-message-leave-active
+    transition opacity 0.5s ease-in
+
+  .viewer-message-enter-from,
+  .viewer-message-leave-to
+    opacity 0
 </style>

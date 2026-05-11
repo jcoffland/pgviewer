@@ -1,4 +1,5 @@
-// parband — per-altitude-band parcel projection core estimator.
+// flow — per-altitude-band parcel projection core estimator. The
+// production "lift flows up through wind-sheared air" model.
 //
 // For each in-thermal fix with W > W_MIN we register a parcel at its
 // origin altitude band. Every parcel is propagated up and down the
@@ -16,14 +17,17 @@
 // per-band propagation accumulates the shear across the bands the
 // parcel traverses.
 
+import {ThermalModel} from './thermalModel.js'
+
+
 const BAND_HEIGHT_M = 25
 const BAND_PAD      = 5             // extra bands above/below data range
 const W_MIN         = 0.3
 const TOP_FRAC      = +((typeof process != 'undefined' && process.env &&
-                         process.env.PARBAND_TOP_FRAC) || 0.33)
+                         process.env.FLOW_TOP_FRAC) || 0.33)
 const TOP_MIN       = 3
 const T_MAX_S       = +((typeof process != 'undefined' && process.env &&
-                         process.env.PARBAND_T_MAX) || 90)
+                         process.env.FLOW_T_MAX) || 90)
 const R_FIXED       = 300
 
 // W(h)/R(h) fit constants. The fit uses lift parcels as least-squares
@@ -48,45 +52,37 @@ const SINK_CONST     = 1.5
 
 // One-line per-segment diagnostic. Default ON in the browser (visible in
 // dev tools console when loading a track), default OFF in Node so the
-// validator output stays clean. Override via PARBAND_DIAG=1 or by
-// setting globalThis.PGVIEW_PARBAND_DIAG.
+// validator output stays clean. Override via FLOW_DIAG=1 or by setting
+// globalThis.PGVIEW_FLOW_DIAG.
 const DIAG_ON = (() => {
-  if (typeof globalThis?.PGVIEW_PARBAND_DIAG != 'undefined')
-    return !!globalThis.PGVIEW_PARBAND_DIAG
+  if (typeof globalThis?.PGVIEW_FLOW_DIAG != 'undefined')
+    return !!globalThis.PGVIEW_FLOW_DIAG
   if (typeof process != 'undefined' && process.env)
-    return !!process.env.PARBAND_DIAG
+    return !!process.env.FLOW_DIAG
   return typeof window != 'undefined'
 })()
 
 
-export const estimateCoreParband = track => {
-  const n = track.lat.length
-  const coreX        = new Float32Array(n).fill(NaN)
-  const coreY        = new Float32Array(n).fill(NaN)
-  const coreStrength = new Float32Array(n).fill(NaN)
-  const coreRadius   = new Float32Array(n).fill(NaN)
-  const coreVar      = new Float32Array(n).fill(NaN)
-  const coreResid    = new Float32Array(n).fill(NaN)
+export class FlowModel extends ThermalModel {
+  static modelName = 'flow'
 
-  if (!track.thermals || !track.windX) {
-    track.coreX = coreX; track.coreY = coreY
-    track.coreStrength = coreStrength; track.coreRadius = coreRadius
-    track.coreVar = coreVar; track.coreResid = coreResid
-    return
+  estimate(track) {
+    const n      = track.lat.length
+    const fields = ThermalModel.emptyFields(n)
+    if (!track.thermals || !track.windX) {
+      ThermalModel.writeFields(track, fields)
+      return
+    }
+    const lat0    = track.lat[n >> 1]
+    const cosLat0 = Math.cos(lat0)
+    const {coreX, coreY, coreStrength, coreRadius, coreVar, coreResid} = fields
+    for (let s = 0; s < track.thermals.length; s++) {
+      const seg = track.thermals[s]
+      runSegment(track, seg[0], seg[1], s, cosLat0,
+                 coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
+    }
+    ThermalModel.writeFields(track, fields)
   }
-
-  const lat0    = track.lat[n >> 1]
-  const cosLat0 = Math.cos(lat0)
-
-  for (let s = 0; s < track.thermals.length; s++) {
-    const seg = track.thermals[s]
-    runSegment(track, seg[0], seg[1], s, cosLat0,
-               coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
-  }
-
-  track.coreX = coreX; track.coreY = coreY
-  track.coreStrength = coreStrength; track.coreRadius = coreRadius
-  track.coreVar = coreVar; track.coreResid = coreResid
 }
 
 
@@ -414,7 +410,7 @@ const runSegment = (track, a, b, segIdx, cosLat0,
     const t1 = new Date((track.t[b2]     | 0) * 1000).toISOString().slice(11, 19)
     // eslint-disable-next-line no-console
     console.log(
-      `[parband] T${segIdx + 1} ` +
+      `[flow] T${segIdx + 1} ` +
       `t=[${t0}..${t1}] z=[${zLo.toFixed(0)}..${zHi.toFixed(0)}]m ` +
       `nLift=${liftBandH.length} nSink=${sinkBandH.length} ` +
       `W₀=${W0.toFixed(2)} W₁=${W1.toFixed(4)} W₂=${W2.toFixed(6)} ` +

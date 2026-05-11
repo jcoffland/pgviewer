@@ -31,13 +31,9 @@ const N_WORKERS      = Math.min(32, os.cpus().length)
 const DEFAULT_MAN    = 'igc/thermals/manifest.json'
 
 const MODELS = [
+  'flow cosfit',
+  'tgrad cosfit',
   'whar cosfit',
-  'atik cosfit',
-  'agrad cosfit',
-  'pkfit cosfit',
-  'parcel cosfit',
-  'parband cosfit',
-  'naive cosfit',  // floor-reference: core at pilot's own position, R=∞
 ]
 
 const RHO_BUCKETS = [

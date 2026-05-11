@@ -16,18 +16,9 @@ import {Track}             from './track.js'
 import {computeDecimateMask} from './utils.js'
 import {estimateWind}      from './windModel.js'
 import {detectCircleMembership} from './circleDetect.js'
-import {estimateCore}      from './coreModel.js'
-import {estimateCoreLSQ}   from './lsqCore.js'
-import {estimateCoreGrad}  from './gradCore.js'
-import {estimateCoreAGrad} from './agradCore.js'
-import {estimateCoreTik}   from './tikCore.js'
-import {estimateCoreATik}  from './atikCore.js'
-import {estimateCoreNaive} from './naiveCore.js'
-import {estimateCorePkfit} from './pkfitCore.js'
-import {estimateCoreParcel} from './parcelCore.js'
-import {estimateCoreParband} from './parbandCore.js'
-import {estimateCoreCol}   from './colCore.js'
-import {estimateCoreWhar}  from './wharCore.js'
+import {FlowModel}  from '../thermals/flow.js'
+import {TgradModel} from '../thermals/tgrad.js'
+import {WharModel}  from '../thermals/whar.js'
 
 
 // Perpendicular tolerance for Douglas-Peucker decimation, in meters.
@@ -86,34 +77,15 @@ export const trackFromParsed = (parsed, filename = null) => {
   // every fix, then decimate the resulting typed arrays for transport.
   const track = new Track(filtered, opts)
 
-  // Active model list. Each entry is a (thermal-fit algo, wind-est
-  // algo) pair. To enable other variants for testing, add entries
-  // here — the source for all algos (ekf via coreModel.js, plus
-  // cosine/closure/vfit/binned/resampled wind estimators) is kept
-  // around. Order is the cycle order in the UI; first is default.
+  // Thermal models to run, each paired with a wind estimator. Order is
+  // the cycle order in the UI; first is default. flow / tgrad / whar
+  // are the production active set; id / pkfit / naive are kept for
+  // cross-validation under the same `diagnostic` flag on each class.
   const ACTIVE_MODELS = [
-    {algo: 'whar',    wind: 'cosfit'},
-    {algo: 'atik',    wind: 'cosfit'},
-    {algo: 'agrad',   wind: 'cosfit'},
-    {algo: 'pkfit',   wind: 'cosfit'},
-    {algo: 'parcel',  wind: 'cosfit'},
-    {algo: 'parband', wind: 'cosfit'},
-    {algo: 'naive',   wind: 'cosfit'},
+    {model: new FlowModel(),  wind: 'cosfit'},
+    {model: new TgradModel(), wind: 'cosfit'},
+    {model: new WharModel(),  wind: 'cosfit'},
   ]
-  const ALGO_RUN = {
-    ekf:     estimateCore,
-    lsq:     estimateCoreLSQ,
-    grad:    estimateCoreGrad,
-    agrad:   estimateCoreAGrad,
-    tik:     estimateCoreTik,
-    atik:    estimateCoreATik,
-    col:     estimateCoreCol,
-    whar:    estimateCoreWhar,
-    naive:   estimateCoreNaive,
-    pkfit:   estimateCorePkfit,
-    parcel:  estimateCoreParcel,
-    parband: estimateCoreParband,
-  }
 
   // Wind: only estimate the algos actually referenced. Canonical
   // (track.windX/Y/...) is the first entry, which estimateWind sets.
@@ -125,14 +97,14 @@ export const trackFromParsed = (parsed, filename = null) => {
   detectCircleMembership(track)
 
   track.thermalModels = []
-  for (const {algo, wind} of ACTIVE_MODELS) {
+  for (const {model, wind} of ACTIVE_MODELS) {
     const wm = track.windModels.find(w => w.name == wind)
     if (!wm) throw new Error(`wind algo not estimated: ${wind}`)
     track.windX = wm.windX
     track.windY = wm.windY
-    ALGO_RUN[algo](track)
+    model.estimate(track)
     track.thermalModels.push({
-      name: `${algo} ${wind}`,
+      name: `${model.constructor.modelName} ${wind}`,
       ...snapshotCoreFields(track),
     })
   }

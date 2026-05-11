@@ -1,4 +1,6 @@
 // pkfit — peak-fit core estimation in air-frame (wind-corrected).
+// **Diagnostic only** — kept for cross-validation against the active
+// production models.
 //
 // Premise: when the pilot is climbing fastest, they are at (or very near)
 // the thermal core. Strong-lift fixes therefore mark core positions. Use
@@ -25,7 +27,10 @@
 //      The window slides across the thermal so the core estimate evolves
 //      smoothly along the climb.
 //   4. R fixed at 300m. W via local netto-median back-projection through
-//      the W·exp(-ρ²/R²) Gaussian lift profile (same recipe as agrad/atik).
+//      the W·exp(-ρ²/R²) Gaussian lift profile (same recipe as tgrad).
+
+import {ThermalModel} from './thermalModel.js'
+
 
 const W_HALF       = 45      // ± time-window half-width for both
                              // position estimation and W back-projection
@@ -40,32 +45,25 @@ const R_EARTH      = 6371000
 const SINK_CONST   = 1.5
 
 
-export const estimateCorePkfit = track => {
-  const n = track.lat.length
-  const coreX        = new Float32Array(n).fill(NaN)
-  const coreY        = new Float32Array(n).fill(NaN)
-  const coreStrength = new Float32Array(n).fill(NaN)
-  const coreRadius   = new Float32Array(n).fill(NaN)
-  const coreVar      = new Float32Array(n).fill(NaN)
-  const coreResid    = new Float32Array(n).fill(NaN)
+export class PkfitModel extends ThermalModel {
+  static modelName  = 'pkfit'
+  static diagnostic = true
 
-  if (!track.thermals || !track.windX) {
-    track.coreX = coreX; track.coreY = coreY
-    track.coreStrength = coreStrength; track.coreRadius = coreRadius
-    track.coreVar = coreVar; track.coreResid = coreResid
-    return
+  estimate(track) {
+    const n      = track.lat.length
+    const fields = ThermalModel.emptyFields(n)
+    if (!track.thermals || !track.windX) {
+      ThermalModel.writeFields(track, fields)
+      return
+    }
+    const lat0    = track.lat[n >> 1]
+    const cosLat0 = Math.cos(lat0)
+    const {coreX, coreY, coreStrength, coreRadius, coreVar, coreResid} = fields
+    for (const seg of track.thermals)
+      runSegment(track, seg[0], seg[1], cosLat0,
+                 coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
+    ThermalModel.writeFields(track, fields)
   }
-
-  const lat0    = track.lat[n >> 1]
-  const cosLat0 = Math.cos(lat0)
-
-  for (const seg of track.thermals)
-    runSegment(track, seg[0], seg[1], cosLat0,
-               coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
-
-  track.coreX = coreX; track.coreY = coreY
-  track.coreStrength = coreStrength; track.coreRadius = coreRadius
-  track.coreVar = coreVar; track.coreResid = coreResid
 }
 
 

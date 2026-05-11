@@ -45,6 +45,9 @@
 //     drift. This is exactly what we want for the "plausible thermal
 //     track" goal.
 
+import {ThermalModel} from './thermalModel.js'
+
+
 const WINDOW_HALF      = 10                // 2*N+1 fixes for per-fix gradient plane fit
 const MIN_WINDOW_FIXES = 5
 const MIN_GRAD_MAG     = 0.005             // m/s per m
@@ -80,32 +83,24 @@ const R_EARTH          = 6371000
 const SINK_CONST       = 1.5
 
 
-export const estimateCoreWhar = track => {
-  const n = track.lat.length
-  const coreX        = new Float32Array(n).fill(NaN)
-  const coreY        = new Float32Array(n).fill(NaN)
-  const coreStrength = new Float32Array(n).fill(NaN)
-  const coreRadius   = new Float32Array(n).fill(NaN)
-  const coreVar      = new Float32Array(n).fill(NaN)
-  const coreResid    = new Float32Array(n).fill(NaN)
+export class WharModel extends ThermalModel {
+  static modelName = 'whar'
 
-  if (!track.thermals || !track.windX) {
-    track.coreX = coreX; track.coreY = coreY
-    track.coreStrength = coreStrength; track.coreRadius = coreRadius
-    track.coreVar = coreVar; track.coreResid = coreResid
-    return
+  estimate(track) {
+    const n      = track.lat.length
+    const fields = ThermalModel.emptyFields(n)
+    if (!track.thermals || !track.windX) {
+      ThermalModel.writeFields(track, fields)
+      return
+    }
+    const lat0    = track.lat[n >> 1]
+    const cosLat0 = Math.cos(lat0)
+    const {coreX, coreY, coreStrength, coreRadius, coreVar, coreResid} = fields
+    for (const seg of track.thermals)
+      runSegment(track, seg[0], seg[1], cosLat0,
+                 coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
+    ThermalModel.writeFields(track, fields)
   }
-
-  const lat0    = track.lat[n >> 1]
-  const cosLat0 = Math.cos(lat0)
-
-  for (const seg of track.thermals)
-    runSegment(track, seg[0], seg[1], cosLat0,
-               coreX, coreY, coreStrength, coreRadius, coreVar, coreResid)
-
-  track.coreX = coreX; track.coreY = coreY
-  track.coreStrength = coreStrength; track.coreRadius = coreRadius
-  track.coreVar = coreVar; track.coreResid = coreResid
 }
 
 

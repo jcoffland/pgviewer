@@ -1,5 +1,7 @@
 <script>
 import BaseModal from './BaseModal.vue'
+import {COLORINGS} from '../../igc/colorings.js'
+import {MAP_PROVIDERS, MAP_PROVIDERS_LIST} from '../GlobeViewer.vue'
 
 // SettingsModal mutates two parent-owned reactive objects directly:
 //   display  = {shadow, onlySelected, onlyCores, dot, thermalTraces,
@@ -19,11 +21,11 @@ export default {
     mapType:                String,
     thermalModel:           String,
     availableThermalModels: {type: Array, default: () => []},
-    colorings:              {type: Array, default: () => []},
-    mapProviders:           {type: Object, default: () => ({})},
-    mapProvidersList:       {type: Array, default: () => []},
   },
   emits: ['close', 'update:flightSort', 'update:mapType', 'update:thermalModel'],
+  data() {
+    return {COLORINGS, MAP_PROVIDERS, MAP_PROVIDERS_LIST}
+  },
   computed: {
     localFlightSort: {
       get() { return this.flightSort },
@@ -68,7 +70,7 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
         v-model='coloring.primary',
         :title='"Variable used to color the track polyline in the 3D view"')
         option(
-          v-for='c in colorings',
+          v-for='c in COLORINGS',
           :key='c.key',
           :value='c.key',
           :title='$t(c.help)')
@@ -79,8 +81,8 @@ base-modal(modal-class='settings-modal', @close='$emit("close")')
     select(
       v-model='localMapType',
       :title='"Imagery provider for the 3D map background"')
-      option(v-for='id in mapProvidersList', :key='id', :value='id')
-        | {{ mapProviders[id].label }}
+      option(v-for='id in MAP_PROVIDERS_LIST', :key='id', :value='id')
+        | {{ MAP_PROVIDERS[id].label }}
 
   section
     .options

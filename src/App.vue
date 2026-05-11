@@ -1,7 +1,6 @@
 <script>
 import {shallowReactive} from 'vue'
-import {MAP_PROVIDERS, MAP_PROVIDERS_LIST}
-  from './components/GlobeViewer.vue'
+import {MAP_PROVIDERS_LIST} from './components/GlobeViewer.vue'
 import ViewerArea        from './components/ViewerArea.vue'
 import BottomPanel       from './components/BottomPanel.vue'
 import TrackControls     from './components/TrackControls.vue'
@@ -9,23 +8,11 @@ import AboutModal        from './components/modals/AboutModal.vue'
 import SettingsModal     from './components/modals/SettingsModal.vue'
 import LoadingModal      from './components/modals/LoadingModal.vue'
 import ShareDialogModal  from './components/modals/ShareDialogModal.vue'
-import {COLORINGS}       from './igc/colorings.js'
 
 import {FlightCollection, SHARE_HASH_PREFIX} from './flights/flightCollection.js'
 import {
   loadStr, saveStr, loadNum, saveNum, loadBool, saveBool, loadFromList,
 } from './util/storage.js'
-
-
-// Map a 3D layer kind to the bottom-panel tab that owns it. Drives
-// "click on a 3D thermal/glide/etc. → switch tab + select the row".
-const KIND_TO_TAB = {
-  thermal:  'metrics',
-  glide:    'metrics',
-  dive:     'metrics',
-  routeLeg: 'route',
-  waypoint: 'task',
-}
 
 
 // Default values for the grouped state objects. Used by data() and by
@@ -52,6 +39,11 @@ export default {
     // reactive refs inside it but doesn't deep-proxy the loaded flights
     // (Track has typed arrays).
     const flightCollection = shallowReactive(new FlightCollection())
+    // Seed the active thermal model from localStorage. The watcher
+    // below picks up subsequent changes for the viewer rebuild, toast,
+    // and persistence.
+    flightCollection.thermalModelName.value =
+      loadStr('pg-viewer-thermal-model', 'flow')
 
     return {
       flightCollection,
@@ -87,9 +79,13 @@ export default {
       mode2D:          false,
       flightSort:      'start',
       hoverTime:       null,    // unix seconds; chart→viewer cursor sync
-      activeBottomTab: 'altitude',
-      mapType:         loadFromList('pg-viewer-map', 'satellite', MAP_PROVIDERS_LIST),
-      thermalModel:    loadStr('pg-viewer-thermal-model', 'ekf'),
+      // Which 3D layer groups to show. Driven by the active bottom-
+      // panel tab; BottomPanel emits @update:tab-layers when its tab
+      // changes, with the initial value firing at mount.
+      tabLayers:       {thermals: false, glides: false, dives: false,
+                        route: false, waypoints: false},
+      mapType:         loadFromList('pg-viewer-map', 'satellite',
+                                    MAP_PROVIDERS_LIST),
 
       // Selected item index per layer kind; rows in the corresponding
       // bottom-panel tab and color-highlights in the 3D view both read
@@ -104,10 +100,6 @@ export default {
         metricKind: null,
       },
 
-      // Static reference data passed through to child components.
-      colorings:          COLORINGS,
-      MAP_PROVIDERS,
-      MAP_PROVIDERS_LIST,
     }
   },
 
@@ -133,67 +125,38 @@ export default {
     loadingFiles()     { return this.flightCollection.loadingFiles.value },
     selectedFlightId() { return this.flightCollection.selectedFlightId.value },
 
-    // Map layers driven by which bottom-panel tab is active. Mutually
-    // exclusive: only the active tab's layer group is shown. The
-    // Altitude tab has no associated layer (all false).
-    tabLayers() {
-      const t = this.activeBottomTab
-      return {
-        thermals:  t == 'metrics',
-        glides:    t == 'metrics',
-        dives:     t == 'metrics',
-        route:     t == 'route',
-        waypoints: t == 'task',
-      }
-    },
-
     // Flights ordered for display per the user's chosen sort key. The
     // raw `flights` array preserves load order (which determines color
     // assignment); this is only used for child components.
     sortedFlights() { return this.flightCollection.sorted(this.flightSort) },
-
-    availableThermalModels() {
-      return this.flightCollection.availableThermalModels()
-    },
 
     selectedFlight() { return this.flightCollection.selectedFlight },
   },
 
   watch: {
     mapType(v)                  { saveStr ('pg-viewer-map',               v) },
-    thermalModel(v)             {
-      saveStr('pg-viewer-thermal-model', v)
-      this.applyThermalModel()
-    },
     'coloring.primary'(v)       { saveStr ('pg-viewer-primary-coloring', v) },
     'coloring.scope'(v)         { saveStr ('pg-viewer-coloring-scope',   v) },
     'display.trailMode'(v)      { saveBool('pg-viewer-trail-mode',       v) },
     'display.trailWindowS'(v)   { saveNum ('pg-viewer-trail-window',     v) },
     'display.thermalTraces'(v)  { saveBool('pg-viewer-thermal-traces',   v) },
     'display.dot'(v)            { saveBool('pg-viewer-show-dot',         v) },
+
+    // Active thermal model — rebuild the 3D thermal layers, show a
+    // toast, and persist. FC.setThermalModel updates the ref after
+    // aliasing each track's core* fields, so by the time we run the
+    // tracks already reflect the new model.
+    'flightCollection.thermalModelName.value'(name) {
+      saveStr('pg-viewer-thermal-model', name)
+      this.$refs.viewerArea?.rebuildThermals()
+      this.$refs.viewerArea?.showMessage(`Thermal model: ${name}`)
+    },
   },
 
   methods: {
     // ---- flight collection façade ----
 
-    // Re-alias each flight's core* fields to the active model variant,
-    // then trigger a viewer rebuild. Also picks a fallback when the
-    // current model name is no longer present in any loaded flight.
-    applyThermalModel() {
-      const avail = this.availableThermalModels
-      if (avail.length && avail.indexOf(this.thermalModel) == -1) {
-        this.thermalModel = avail[0]   // triggers the watcher
-        return
-      }
-      this.flightCollection.applyThermalModel(this.thermalModel)
-      this.$refs.viewerArea?.rebuildThermals()
-    },
-
-    async addFiles(files) {
-      await this.flightCollection.addFiles(files)
-      // New flights may declare a model we didn't have before.
-      this.applyThermalModel()
-    },
+    async addFiles(files) { await this.flightCollection.addFiles(files) },
 
     selectFlight(id) { this.flightCollection.select(id) },
 
@@ -218,7 +181,6 @@ export default {
       } else {
         await this.flightCollection.loadFromStore()
       }
-      this.applyThermalModel()
     },
 
 
@@ -256,35 +218,6 @@ export default {
     },
 
 
-    // ---- 3D-item selection routing ----
-
-    onItemClicked({kind, idx}) {
-      const tab = KIND_TO_TAB[kind]
-      if (!tab) return
-      this.activeBottomTab = tab
-      const isMetric = kind == 'thermal' || kind == 'glide' || kind == 'dive'
-      // Re-clicking the currently active metric deselects (toggle).
-      if (isMetric && this.selected.metricKind == kind
-          && this.selected[kind] == idx) {
-        this.selected.metricKind = null
-        return
-      }
-      this.selected[kind] = idx
-      if (isMetric) this.selected.metricKind = kind
-    },
-
-    onItemDoubleClicked({kind, idx}) {
-      // Always-select (no toggle) on double-click — the action is
-      // explicitly "go look at this thing", not a toggle.
-      const tab = KIND_TO_TAB[kind]
-      if (tab) this.activeBottomTab = tab
-      this.selected[kind] = idx
-      if (kind == 'thermal' || kind == 'glide' || kind == 'dive')
-        this.selected.metricKind = kind
-      this.flyToItem(kind, idx)
-    },
-
-
     // ---- keyboard ----
 
     onKeydown(e) {
@@ -294,12 +227,8 @@ export default {
 
       // 1..9: select Nth available thermal model.
       if ('1' <= e.key && e.key <= '9') {
-        const list = this.availableThermalModels
-        const idx  = parseInt(e.key, 10) - 1
-        if (idx < list.length) {
-          this.thermalModel = list[idx]
+        if (this.flightCollection.setThermalModelNum(parseInt(e.key, 10)))
           e.preventDefault()
-        }
         return
       }
 
@@ -319,20 +248,16 @@ export default {
         return
       }
 
-      const tab = this.activeBottomTab
-      if (tab != 'metrics' && tab != 'route' && tab != 'task') return
-      const ARROW_ORBIT_RAD = 15 * Math.PI / 180
-      if (e.key == 'ArrowLeft' && tab == 'metrics') {
-        this.$refs.viewerArea?.orbitBy(ARROW_ORBIT_RAD)
+      // Arrow keys are dispatched by the bottom panel: ArrowUp/Down
+      // step the active panel's rows; ArrowLeft/Right emit `orbit`
+      // when the metrics tab is active (handled below).
+      const bp = this.$refs.bottomPanel
+      if (!bp) return
+      if (e.key == 'ArrowUp' || e.key == 'ArrowDown') {
+        bp.step(e.key == 'ArrowUp' ? 1 : -1)
         e.preventDefault()
-      } else if (e.key == 'ArrowRight' && tab == 'metrics') {
-        this.$refs.viewerArea?.orbitBy(-ARROW_ORBIT_RAD)
-        e.preventDefault()
-      } else if (e.key == 'ArrowUp' || e.key == 'ArrowDown') {
-        const delta = e.key == 'ArrowUp' ? 1 : -1
-        if (tab == 'metrics')    this.$refs.bottomPanel?.stepMetric(delta)
-        else if (tab == 'route') this.$refs.bottomPanel?.stepRoute(delta)
-        else                     this.$refs.bottomPanel?.stepTask(delta)
+      } else if (e.key == 'ArrowLeft' || e.key == 'ArrowRight') {
+        bp.orbit(e.key == 'ArrowLeft' ? 1 : -1)
         e.preventDefault()
       }
     },
@@ -351,7 +276,6 @@ export default {
       :selected-id='selectedFlightId',
       :collapsed='ui.collapsedSide',
       :parse-errors='parseErrors',
-      :thermal-model='thermalModel',
       @files='addFiles',
       @select='selectFlight',
       @toggle-hidden='toggleHidden',
@@ -374,8 +298,8 @@ export default {
       :map-type='mapType',
       @update:mode2-d='mode2D = $event',
       @terrain-ready='onTerrainReady',
-      @item-clicked='onItemClicked',
-      @item-double-clicked='onItemDoubleClicked',
+      @item-clicked='$refs.bottomPanel?.onItemClicked($event)',
+      @item-double-clicked='$refs.bottomPanel?.onItemDoubleClicked($event)',
       @open-settings='ui.settingsOpen = true',
       @open-about='ui.aboutOpen = true')
 
@@ -386,15 +310,15 @@ export default {
     :selected-id='selectedFlightId',
     :collapsed='ui.collapsedChart',
     :hover-time='hoverTime',
-    :active-tab='activeBottomTab',
     :selected='selected',
-    :thermal-model='thermalModel',
+    :thermal-model='flightCollection.thermalModelName.value',
     @update:collapsed='ui.collapsedChart = $event',
-    @update:active-tab='activeBottomTab = $event',
+    @update:tab-layers='tabLayers = $event',
     @update:selected='selected = $event',
     @hover='hoverTime = $event',
     @zoom-to-fit='zoomToHover',
-    @fly-to-item='flyToItem($event.kind, $event.idx)')
+    @fly-to-item='flyToItem($event.kind, $event.idx)',
+    @orbit='$refs.viewerArea?.orbitBy($event)')
 
   about-modal(
     v-if='ui.aboutOpen',
@@ -406,11 +330,9 @@ export default {
     :coloring='coloring',
     v-model:flight-sort='flightSort',
     v-model:map-type='mapType',
-    v-model:thermal-model='thermalModel',
-    :available-thermal-models='availableThermalModels',
-    :colorings='colorings',
-    :map-providers='MAP_PROVIDERS',
-    :map-providers-list='MAP_PROVIDERS_LIST',
+    :thermal-model='flightCollection.thermalModelName.value',
+    @update:thermal-model='flightCollection.setThermalModel($event)',
+    :available-thermal-models='flightCollection.availableThermalModels()',
     @close='ui.settingsOpen = false')
 
   loading-modal(
