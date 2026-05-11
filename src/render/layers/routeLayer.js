@@ -7,7 +7,7 @@ import {
   Cartesian3, Color, Entity, HeightReference, HorizontalOrigin,
   VerticalOrigin,
 } from 'cesium'
-import {TURNPOINT_ICON, START_ICON, END_ICON} from '../../igc/routeIcons.js'
+import {TURNPOINT_ICON, START_ICON, END_ICON} from '../../icons/routeIcons.js'
 import {entityAdapter} from '../sceneGroup.js'
 import {Group}         from '../group.js'
 import {SimpleLine}    from '../simpleLine.js'

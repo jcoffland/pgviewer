@@ -3,7 +3,7 @@
 // key/value list: glider, site, distance, points, bonus, airtime,
 // date, start/end UTC, altitude metrics, comments, filename.
 
-import {TYPE_ICONS} from '../igc/typeIcons.js'
+import {TYPE_ICONS} from '../icons/typeIcons.js'
 import {legendFor, legendTitle, dateStr, timeStr}
   from '../util/trackFormat.js'
 

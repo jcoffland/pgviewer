@@ -1,7 +1,7 @@
 <script>
 import {currentLang} from '../i18n/index.js'
 import {Coord}       from '../igc/coord.js'
-import {TYPE_ICONS}  from '../igc/typeIcons.js'
+import {TYPE_ICONS}  from '../icons/typeIcons.js'
 
 
 // Route tab. Alternating list for the SCORING route (the optimised

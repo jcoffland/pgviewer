@@ -1,10 +1,9 @@
 // Coloring utilities used by the gradient track ribbon and metric panels.
 // Pure JS — depends only on the igc layer's Scale/Bounds types, no Cesium.
 
-import {
-  Bounds, Scale, ZeroCenteredScale,
-  defaultGradient, bilinearGradient,
-} from '../igc/index.js'
+import {Bounds}                     from '../igc/utils.js'
+import {Scale, ZeroCenteredScale}   from '../color/scale.js'
+import {defaultGradient, bilinearGradient} from '../color/color.js'
 
 
 // Number of discrete colour buckets the track gradient quantises to.

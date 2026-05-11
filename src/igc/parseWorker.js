@@ -5,8 +5,8 @@
 import IGCParser            from 'igc-parser'
 import {trackFromParsed}    from './parser.js'
 import {trailingAvgSpeeds}  from './avgSpeed.js'
-import {computeScore}       from './score.js'
-import {findNearestTakeoff} from './sites/index.js'
+import {computeScore}       from '../score/score.js'
+import {findNearestTakeoff} from '../sites/index.js'
 
 
 self.onmessage = async e => {

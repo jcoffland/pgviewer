@@ -1,6 +1,6 @@
 <script>
 import BaseModal from './BaseModal.vue'
-import {COLORINGS} from '../../igc/colorings.js'
+import {COLORINGS} from '../../color/colorings.js'
 import {MAP_PROVIDERS, MAP_PROVIDERS_LIST} from '../GlobeViewer.vue'
 
 // SettingsModal mutates two parent-owned reactive objects directly:
