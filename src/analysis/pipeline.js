@@ -41,18 +41,45 @@ const CORE_FIELD_KEYS = ['coreX', 'coreY', 'coreStrength',
 const WIND_FIELD_KEYS = ['windX', 'windY', 'windVar', 'airSpeed']
 
 
+// Production defaults: which wind / thermal models the app runs at
+// parse time. flow / tgrad / whar are the active thermal set; cosfit
+// is the only active wind model. Diagnostic-only subclasses (Id /
+// Pkfit / Naive thermal, Vfit / Mean / Resampled wind) live in their
+// modules but are not invoked here — validators import them
+// separately and pass their own factory lists.
+//
+// Each entry is a factory `(track) => new Model(track)` so the
+// pipeline can construct fresh per-track instances.
+export const defaultWindModels = [
+  track => new CosfitModel(track),
+]
+
+export const defaultThermalModels = [
+  track => ({model: new FlowModel(track),  wind: 'cosfit'}),
+  track => ({model: new TgradModel(track), wind: 'cosfit'}),
+  track => ({model: new WharModel(track),  wind: 'cosfit'}),
+]
+
+
 // Parse the full text of an IGC file, run the analysis pipeline, and
-// return a Track.
-export const analyzeIgc = (text, filename = null) => {
+// return a Track. See `analyzeTrack` for the `pipelineOpts` shape.
+export const analyzeIgc = (text, filename = null, pipelineOpts) => {
   const parsed = IGCParser.parse(text, {lenient: true})
-  return analyzeTrack(parsed, filename)
+  return analyzeTrack(parsed, filename, pipelineOpts)
 }
 
 
 // Run the analysis pipeline on an already-parsed igc-parser result.
 // Used in the worker so the same parsed object can be passed to the
 // XC solver without re-tokenizing the IGC text.
-export const analyzeTrack = (parsed, filename = null) => {
+//
+// pipelineOpts.windModels:    array of factories (track) => WindModel
+//                             (defaults to defaultWindModels)
+// pipelineOpts.thermalModels: array of factories (track) => {model, wind}
+//                             (defaults to defaultThermalModels)
+// Validators override these to evaluate diagnostic models alongside the
+// production set.
+export const analyzeTrack = (parsed, filename = null, pipelineOpts = {}) => {
   const fixes = parsed.fixes || []
   if (!fixes.length) throw new Error('no B records in IGC file')
 
@@ -86,19 +113,15 @@ export const analyzeTrack = (parsed, filename = null) => {
   const track = new Track(filtered, opts)
 
   // Thermal models to run, each paired with a wind estimator. Order is
-  // the cycle order in the UI; first is default. flow / tgrad / whar
-  // are the production active set; id / pkfit / naive are kept for
-  // cross-validation under the same `diagnostic` flag on each class.
-  const ACTIVE_MODELS = [
-    {model: new FlowModel(track),  wind: 'cosfit'},
-    {model: new TgradModel(track), wind: 'cosfit'},
-    {model: new WharModel(track),  wind: 'cosfit'},
-  ]
+  // the cycle order in the UI; first is default. Override via
+  // pipelineOpts.thermalModels for validation.
+  const thermalFactories = pipelineOpts.thermalModels || defaultThermalModels
+  const ACTIVE_MODELS = thermalFactories.map(f => f(track))
 
-  // Wind models to run. Only `cosfit` is active; other WindModel
-  // subclasses live under src/wind/ for future testing. Order matters:
-  // first entry is canonical (aliased to track.windX/Y/...).
-  const ACTIVE_WIND_MODELS = [new CosfitModel(track)]
+  // Wind models to run. Order matters: first entry is canonical
+  // (aliased to track.windX/Y/...). Override via pipelineOpts.windModels.
+  const windFactories = pipelineOpts.windModels || defaultWindModels
+  const ACTIVE_WIND_MODELS = windFactories.map(f => f(track))
 
   track.windModels = []
   for (const wm of ACTIVE_WIND_MODELS) {

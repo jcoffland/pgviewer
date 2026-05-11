@@ -77,7 +77,7 @@ const pearson = s => {
 // per-day stats. minWind filters out fixes where |wind| < minWind so the
 // momentum signature isn't drowned out by calm-air fixes (which have no
 // wind to resist).
-const processThermal = async (thermal, trackFromParsed, IGCParser, minWind) => {
+const processThermal = async (thermal, analyzeTrack, IGCParser, minWind) => {
   const bags = BUCKETS.map(newBag)
   const pear = newPearson()
   for (const p of thermal.pilots) {
@@ -86,7 +86,7 @@ const processThermal = async (thermal, trackFromParsed, IGCParser, minWind) => {
     try {
       const text = readFileSync(igcPath, 'utf8')
       const parsed = IGCParser.parse(text, {lenient: true})
-      track = trackFromParsed(parsed, p.pilotId)
+      track = analyzeTrack(parsed, p.pilotId)
     } catch (e) {continue}
     if (!track.thermals || !track.windX) continue
     for (const seg of track.thermals) {
@@ -122,12 +122,12 @@ const processThermal = async (thermal, trackFromParsed, IGCParser, minWind) => {
 
 // Persistent worker.
 if (!isMainThread) {
-  const {trackFromParsed} = await import('../src/igc/parser.js')
+  const {analyzeTrack} = await import('../src/analysis/pipeline.js')
   const IGCParser = (await import('igc-parser')).default
   parentPort.postMessage({type: 'ready'})
   parentPort.on('message', async msg => {
     if (msg.type == 'task') {
-      const r = await processThermal(msg.thermal, trackFromParsed, IGCParser,
+      const r = await processThermal(msg.thermal, analyzeTrack, IGCParser,
                                      msg.minWind)
       parentPort.postMessage({type: 'result', ...r})
     } else if (msg.type == 'done') {

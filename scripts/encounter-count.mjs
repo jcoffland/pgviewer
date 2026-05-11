@@ -10,7 +10,7 @@
 //   timestamp difference ≤ d_time
 //
 // We only use raw fix data (lat/lon/ele/t) — no thermal models needed
-// for this scan. Faster than going through trackFromParsed.
+// for this scan. Faster than going through analyzeTrack.
 
 import {readFileSync} from 'fs'
 import IGCParser       from 'igc-parser'

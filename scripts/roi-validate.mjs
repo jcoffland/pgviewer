@@ -30,7 +30,7 @@
 
 import {readFileSync}     from 'fs'
 import IGCParser          from 'igc-parser'
-import {trackFromParsed}  from '../src/igc/parser.js'
+import {analyzeTrack}  from '../src/analysis/pipeline.js'
 
 const ROI_RADIUS      = 500
 const ALT_PAD         = 25         // m; soft padding on alt extent
@@ -43,7 +43,7 @@ const parseFile = path => {
   const text   = readFileSync(path, 'utf8')
   const parsed = IGCParser.parse(text, {lenient: true})
   const name   = path.split('/').pop().replace(/\.igc$/i, '')
-  return trackFromParsed(parsed, name)
+  return analyzeTrack(parsed, name)
 }
 
 

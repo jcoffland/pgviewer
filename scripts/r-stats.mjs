@@ -1,7 +1,7 @@
 // Per-model R distribution stats. Usage: node /tmp/r-stats.mjs <igc>...
 import {readFileSync}     from 'fs'
 import IGCParser          from 'igc-parser'
-import {trackFromParsed}  from '/home/jcoffland/pgview/src/igc/parser.js'
+import {analyzeTrack}  from '../src/analysis/pipeline.js'
 
 const pct = (a, p) => {
   if (!a.length) return NaN
@@ -29,7 +29,7 @@ const stats = arr => {
 const paths  = process.argv.slice(2)
 const tracks = paths.map(p => {
   const text = readFileSync(p, 'utf8')
-  return trackFromParsed(IGCParser.parse(text, {lenient: true}),
+  return analyzeTrack(IGCParser.parse(text, {lenient: true}),
                          p.split('/').pop().replace(/\.igc$/i, ''))
 })
 

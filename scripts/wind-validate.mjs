@@ -40,17 +40,15 @@ const TEST2_MAX_GAP_S = 30 * 60 // pilot's same-day consecutive thermals
 const N_WORKERS      = Math.min(32, os.cpus().length)
 const DEFAULT_MAN    = 'igc/thermals/manifest.json'
 
-// Wind algo names — match track.windModels[i].name (the wind half of
-// 'whar cosfit' etc.). The thermal-model name combines algo+wind, but
-// here we're testing the WIND estimator directly.
-const MODELS = [
-  'cosfit', 'cosine', 'closure',
-  'mean',   'vfit',   'binned',  'resampled',
-]
+// Wind algo names — match track.windModels[i].name. Validator runs
+// the full set of WindModel subclasses (production + diagnostic) so
+// it can cross-compare every algorithm in one pass; the production
+// pipeline only runs cosfit by default.
+const MODELS = ['cosfit', 'vfit', 'mean', 'resampled']
 
 
 // ─── Worker code path ────────────────────────────────────────────────────
-const processThermal = async (thermal, trackFromParsed, IGCParser) => {
+const processThermal = async (thermal, analyzeTrack, IGCParser) => {
   // Test 1 accumulator. Per model, track:
   //   sumD2     — sum of |Δw|² (vector difference, the composite metric)
   //   sumDmag2  — sum of (|w_A| − |w_B|)² (magnitude disagreement)
@@ -71,7 +69,7 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
     try {
       const text   = readFileSync(igcPath, 'utf8')
       const parsed = IGCParser.parse(text, {lenient: true})
-      const track  = trackFromParsed(parsed, p.pilotId)
+      const track  = analyzeTrack(parsed, p.pilotId)
       flights.push({pilotId: p.pilotId, track})
     } catch (e) {/* skip */}
   }
@@ -220,12 +218,28 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
 
 
 if (!isMainThread) {
-  const {trackFromParsed} = await import('../src/igc/parser.js')
+  const {analyzeTrack} = await import('../src/analysis/pipeline.js')
+  const {CosfitModel}    = await import('../src/wind/cosfit.js')
+  const {VfitModel}      = await import('../src/wind/vfit.js')
+  const {MeanModel}      = await import('../src/wind/mean.js')
+  const {ResampledModel} = await import('../src/wind/resampled.js')
   const IGCParser = (await import('igc-parser')).default
+
+  // Bind every kept wind subclass into the pipeline so the validator
+  // sees a full track.windModels[] to compare across.
+  const windFactories = [
+    t => new CosfitModel(t),
+    t => new VfitModel(t),
+    t => new MeanModel(t),
+    t => new ResampledModel(t),
+  ]
+  const analyzeAllWinds = (parsed, name) =>
+    analyzeTrack(parsed, name, {windModels: windFactories})
+
   parentPort.postMessage({type: 'ready'})
   parentPort.on('message', async msg => {
     if (msg.type == 'task') {
-      const r = await processThermal(msg.thermal, trackFromParsed, IGCParser)
+      const r = await processThermal(msg.thermal, analyzeAllWinds, IGCParser)
       parentPort.postMessage({type: 'result', ...r})
     } else if (msg.type == 'done') {
       process.exit(0)

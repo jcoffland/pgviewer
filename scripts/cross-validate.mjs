@@ -20,7 +20,7 @@
 
 import {readFileSync} from 'fs'
 import IGCParser       from 'igc-parser'
-import {trackFromParsed} from '../src/igc/parser.js'
+import {analyzeTrack} from '../src/analysis/pipeline.js'
 
 const ALT_TOLERANCE   = 25
 const MIN_PAIRS       = 10
@@ -50,7 +50,7 @@ const parseFile = path => {
   const text   = readFileSync(path, 'utf8')
   const parsed = IGCParser.parse(text, {lenient: true})
   const name   = path.split('/').pop().replace(/\.igc$/i, '')
-  return trackFromParsed(parsed, name)
+  return analyzeTrack(parsed, name)
 }
 
 

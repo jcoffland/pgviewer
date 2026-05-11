@@ -69,8 +69,8 @@ const R_EARTH          = 6371000
 // ─── Worker code path ────────────────────────────────────────────────────
 if (!isMainThread) {
   const {paths} = workerData
-  const {Track}    = await import('../src/igc/track.js')
-  const {Coord}    = await import('../src/igc/coord.js')
+  const {Track}    = await import('../src/analysis/track.js')
+  const {Coord}    = await import('../src/analysis/coord.js')
   const IGCParser  = (await import('igc-parser')).default
 
   // Split a Track._analyse-detected thermal segment [a, b] into one or

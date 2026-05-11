@@ -1,5 +1,5 @@
 // Build script: takes the raw XContest sites JSON and produces two
-// committed files under src/igc/sites/:
+// committed files under src/sites/:
 //
 //   takeoffs.json  - flat array of [lat, lon, name, iso, geoidOffsetM]
 //                    tuples sorted ascending by lat (binary search at
@@ -20,7 +20,7 @@ import {fileURLToPath}      from 'url'
 import * as egm96           from 'egm96-universal'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const OUT_DIR   = path.resolve(__dirname, '../src/igc/sites')
+const OUT_DIR   = path.resolve(__dirname, '../src/sites')
 
 const src = process.argv[2]
 if (!src) {

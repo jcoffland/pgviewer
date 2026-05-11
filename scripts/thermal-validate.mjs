@@ -1,6 +1,6 @@
 // Thermal-bounded cross-pilot validation. For each picked thermal in
 // igc/thermals/manifest.json, parse every participating pilot's snippet
-// (which already runs all 8 thermal models via trackFromParsed), then
+// (which already runs all 8 thermal models via analyzeTrack), then
 // for every ordered pair (A, B) where B is a cluster member (so B has
 // fitted thermal models) walk A's fixes during B's thermal window,
 // evaluate B's per-fix model at A's position, and compare the predicted
@@ -128,7 +128,7 @@ const TRUTH_FLOOR_FRAC  = 0.20    // drop the weakest 20% of pooled top-5%
 //   selfFit   — per-model {sumSq, n} of coreResid² (pass 3: self-fit
 //               RMS). Diagnostic only — gameable via small core
 //               offset + W rescaling, so not a ranking metric.
-const processThermal = async (thermal, trackFromParsed, IGCParser) => {
+const processThermal = async (thermal, analyzeTrack, IGCParser) => {
   const stats = {}
   const rawCounts = {}
   const coreDist = {}
@@ -140,7 +140,7 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
     selfFit[m] = {sumSq: 0, n: 0}
   }
   {
-    // Parse every participating pilot's snippet IGC. trackFromParsed
+    // Parse every participating pilot's snippet IGC. analyzeTrack
     // runs all 8 thermal-model fits internally and stamps them onto
     // track.thermalModels.
     const flights = []
@@ -149,7 +149,7 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
       try {
         const text   = readFileSync(igcPath, 'utf8')
         const parsed = IGCParser.parse(text, {lenient: true})
-        const track  = trackFromParsed(parsed, p.pilotId)
+        const track  = analyzeTrack(parsed, p.pilotId)
         flights.push({pilotId: p.pilotId, track,
                       isMember: !!p.isClusterMember})
       } catch (e) {/* skip on parse error */}
@@ -406,13 +406,13 @@ const processThermal = async (thermal, trackFromParsed, IGCParser) => {
 // import cost across all assigned thermals instead of paying it
 // per chunk.
 if (!isMainThread) {
-  const {trackFromParsed} = await import('../src/igc/parser.js')
+  const {analyzeTrack} = await import('../src/analysis/pipeline.js')
   const IGCParser = (await import('igc-parser')).default
   parentPort.postMessage({type: 'ready'})
   parentPort.on('message', async msg => {
     if (msg.type == 'task') {
       const {stats, rawCounts, coreDist, selfFit} = await processThermal(
-        msg.thermal, trackFromParsed, IGCParser)
+        msg.thermal, analyzeTrack, IGCParser)
       parentPort.postMessage({type: 'result', stats, rawCounts, coreDist, selfFit})
     } else if (msg.type == 'done') {
       process.exit(0)
