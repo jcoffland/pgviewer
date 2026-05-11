@@ -14,7 +14,8 @@ import IGCParser from 'igc-parser'
 import {Coord}             from './coord.js'
 import {Track}             from './track.js'
 import {computeDecimateMask} from './utils.js'
-import {estimateWind}      from './windModel.js'
+import {WindModel}  from '../wind/windModel.js'
+import {CosfitModel} from '../wind/cosfit.js'
 import {detectCircleMembership} from './circleDetect.js'
 import {FlowModel}  from '../thermals/flow.js'
 import {TgradModel} from '../thermals/tgrad.js'
@@ -32,6 +33,8 @@ const NOT_SET_RE = /^\s*(not\s+set|n\/?a)?\s*$/i
 
 const CORE_FIELD_KEYS = ['coreX', 'coreY', 'coreStrength',
                          'coreRadius', 'coreVar', 'coreResid']
+
+const WIND_FIELD_KEYS = ['windX', 'windY', 'windVar', 'airSpeed']
 
 
 // Parse the full text of an IGC file and return a Track.
@@ -87,10 +90,20 @@ export const trackFromParsed = (parsed, filename = null) => {
     {model: new WharModel(),  wind: 'cosfit'},
   ]
 
-  // Wind: only estimate the algos actually referenced. Canonical
-  // (track.windX/Y/...) is the first entry, which estimateWind sets.
-  const windNames = [...new Set(ACTIVE_MODELS.map(m => m.wind))]
-  estimateWind(track, windNames)
+  // Wind models to run. Only `cosfit` is active; other WindModel
+  // subclasses live under src/wind/ for future testing. Order matters:
+  // first entry is canonical (aliased to track.windX/Y/...).
+  const ACTIVE_WIND_MODELS = [new CosfitModel()]
+
+  track.windModels = []
+  for (const wm of ACTIVE_WIND_MODELS) {
+    wm.estimate(track)
+    track.windModels.push({
+      name: wm.constructor.modelName,
+      ...snapshotWindFields(track),
+    })
+  }
+  WindModel.writeFields(track, track.windModels[0])
 
   // Per-fix circle membership; core fits use this to ignore non-circling
   // fixes (head/tail entry/exit, drift between circling phases).
@@ -126,6 +139,14 @@ export const trackFromParsed = (parsed, filename = null) => {
 const snapshotCoreFields = track => {
   const out = {}
   for (const k of CORE_FIELD_KEYS) out[k] = track[k]
+  return out
+}
+
+
+// Same idea for wind fields.
+const snapshotWindFields = track => {
+  const out = {}
+  for (const k of WIND_FIELD_KEYS) out[k] = track[k]
   return out
 }
 
