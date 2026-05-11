@@ -1,5 +1,5 @@
 import {describe, it, expect} from 'vitest'
-import {extractRoute} from '../src/igc/score.js'
+import {extractRoute} from '../src/score/score.js'
 
 
 // Synthesize a solver-shaped result. The solver returns Point objects

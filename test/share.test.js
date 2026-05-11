@@ -1,7 +1,7 @@
 import {describe, it, expect} from 'vitest'
 import {pack, unpack} from '../src/share/bundle.js'
-import {parseIgc} from '../src/igc/parser.js'
-import {trailingAvgSpeeds} from '../src/igc/avgSpeed.js'
+import {analyzeIgc} from '../src/analysis/pipeline.js'
+import {trailingAvgSpeeds} from '../src/analysis/avgSpeed.js'
 
 const fixtureIgc = [
   'AXXXSAMPLE',
@@ -20,7 +20,7 @@ const fixtureIgc = [
 
 
 const makeFlight = (name = 'a.igc') => {
-  const track     = parseIgc(fixtureIgc, name)
+  const track     = analyzeIgc(fixtureIgc, name)
   const avgSpeeds = trailingAvgSpeeds(track, 300)
   return {track, avgSpeeds, score: null}
 }

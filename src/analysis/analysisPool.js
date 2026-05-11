@@ -5,7 +5,9 @@
 import {Track} from './track.js'
 import AnalysisWorker from './analysisWorker.js?worker'
 
-const MAX_WORKERS = Math.min(navigator.hardwareConcurrency || 2, 4)
+const MAX_WORKERS = Math.min(
+  (typeof navigator != 'undefined' && navigator.hardwareConcurrency) || 2,
+  4)
 
 const workers = []          // {worker, idle}
 const queue   = []          // pending {payload, resolve, reject}

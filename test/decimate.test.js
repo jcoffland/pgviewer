@@ -1,6 +1,6 @@
 import {describe, it, expect} from 'vitest'
-import {decimateCoords} from '../src/igc/parser.js'
-import {Coord}          from '../src/igc/coord.js'
+import {decimateCoords} from '../src/analysis/pipeline.js'
+import {Coord}          from '../src/analysis/coord.js'
 
 
 // Build a Coord at given lat/lon (deg) and elevation. Time set to index seconds.

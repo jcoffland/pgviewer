@@ -1,7 +1,7 @@
 import {describe, it, expect} from 'vitest'
 import {
   hslToRgba, defaultGradient, bilinearGradient, rgbaToHex,
-} from '../src/igc/color.js'
+} from '../src/color/color.js'
 
 
 // Match Python's hsl_to_rgba within a tolerance for floating-point noise.

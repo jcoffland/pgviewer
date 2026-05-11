@@ -1,5 +1,5 @@
 import {describe, it, expect} from 'vitest'
-import {Coord, circleCoords, radToCardinal} from '../src/igc/coord.js'
+import {Coord, circleCoords, radToCardinal} from '../src/analysis/coord.js'
 
 
 const close = (a, b, eps = 1e-6) => Math.abs(a - b) < eps

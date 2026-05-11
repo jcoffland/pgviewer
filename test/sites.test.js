@@ -1,5 +1,5 @@
 import {describe, it, expect} from 'vitest'
-import {findNearestTakeoff} from '../src/igc/sites/index.js'
+import {findNearestTakeoff} from '../src/sites/index.js'
 
 
 const D2R = Math.PI / 180

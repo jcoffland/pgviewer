@@ -1,6 +1,6 @@
 import {describe, it, expect} from 'vitest'
-import {Coord} from '../src/igc/coord.js'
-import {Track, THERMAL, GLIDE} from '../src/igc/track.js'
+import {Coord} from '../src/analysis/coord.js'
+import {Track, THERMAL, GLIDE} from '../src/analysis/track.js'
 
 
 // Build a synthetic track of N points starting at (lat, lon, ele0), moving

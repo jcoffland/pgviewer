@@ -1,6 +1,6 @@
 import {describe, it, expect} from 'vitest'
-import {Scale, ZeroCenteredScale, TimeScale} from '../src/igc/scale.js'
-import {defaultGradient} from '../src/igc/color.js'
+import {Scale, ZeroCenteredScale, TimeScale} from '../src/color/scale.js'
+import {defaultGradient} from '../src/color/color.js'
 
 
 describe('Scale', () => {

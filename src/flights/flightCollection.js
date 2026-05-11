@@ -50,7 +50,9 @@ const SORTERS = {
 
 
 // Drop a #v1=... fragment from the URL bar without reloading.
+// No-op outside a browser (tests, SSR).
 const clearShareHash = () => {
+  if (typeof location == 'undefined') return
   if (location.hash.startsWith(SHARE_HASH_PREFIX))
     history.replaceState(null, '', location.pathname + location.search)
 }

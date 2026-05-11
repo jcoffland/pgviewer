@@ -2,7 +2,7 @@ import {describe, it, expect} from 'vitest'
 import {
   runs, runsWhere, condense, findFirstGe, incrDouglasPeucker,
   salient2, datetimeFloor, Bounds,
-} from '../src/igc/utils.js'
+} from '../src/analysis/utils.js'
 
 
 describe('runs', () => {

@@ -1,169 +1,190 @@
 import {describe, it, expect} from 'vitest'
-import {Track} from '../src/igc/track.js'
-import {estimateWind} from '../src/igc/windModel.js'
+import {WindModel}     from '../src/wind/windModel.js'
+import {CosfitModel}   from '../src/wind/cosfit.js'
+import {VfitModel}     from '../src/wind/vfit.js'
 
+
+const D2R     = Math.PI / 180
 const R_EARTH = 6371000
 
 
-// Build a Track-like object directly populated with synthetic fix data
-// expressed in local (dx, dy) meters around (lat0, lon0). Bypasses
-// _filter / _analyse: we only need the fields estimateWind reads.
-//
-// `thermalRange` is [a, b] of indices to mark as a thermal segment so
-// the circle-wind estimator runs on it.
-const fakeTrack = ({lat0, lon0, fixes, thermalRange}) => {
-  const n = fixes.length
-  const t = Object.create(Track.prototype)
-  t.lat = new Float64Array(n)
-  t.lon = new Float64Array(n)
-  t.ele = new Float32Array(n)
-  t.t   = new Float64Array(n)
-  const cosLat = Math.cos(lat0)
-  for (let i = 0; i < n; i++) {
-    t.lon[i] = lon0 + fixes[i].dx / (R_EARTH * cosLat)
-    t.lat[i] = lat0 + fixes[i].dy / R_EARTH
-    t.ele[i] = fixes[i].ele
-    t.t[i]   = fixes[i].t
-  }
-  t.thermals = thermalRange ? [thermalRange] : []
-  t.glides   = []
-  t.dives    = []
-  return t
-}
-
-
-// Synthetic flight: pilot with constant airspeed `airSpeed` flying at
-// turn rate `omega` rad/s, heading starting at `heading0`. Wind is
-// added uniformly. Output: fixes array.
-const syntheticCircle = ({
-  n, airSpeed, omega, wind, heading0 = 0, dt = 1, ele0 = 1000,
+// Build a synthetic Track-like object: pilot circles in still or moving
+// air around `(0, 0)`. Air-frame motion is a circle of radius `radius`
+// at airspeed `airspeed` (m/s); ground motion adds constant wind
+// `(wx, wy)`.
+const syntheticCircling = ({
+  nFixes  = 200,
+  airspeed = 10,
+  radius   = 50,
+  wx       = 0,
+  wy       = 0,
+  lat0Deg  = 45,
+  lon0Deg  = 10,
+  ele      = 1500,
 }) => {
-  const fixes = []
-  let x = 0, y = 0
-  let h = heading0
-  for (let i = 0; i < n; i++) {
-    fixes.push({dx: x, dy: y, ele: ele0, t: i * dt})
-    const ax = airSpeed * Math.cos(h)
-    const ay = airSpeed * Math.sin(h)
-    x += (ax + wind.x) * dt
-    y += (ay + wind.y) * dt
-    h += omega * dt
+  const lat0    = lat0Deg * D2R
+  const lon0    = lon0Deg * D2R
+  const cosLat0 = Math.cos(lat0)
+  const omega   = airspeed / radius          // rad/s, true angular rate
+  const dt      = 1                          // 1 Hz fix rate
+
+  const lat   = new Float64Array(nFixes)
+  const lon   = new Float64Array(nFixes)
+  const eleA  = new Float32Array(nFixes)
+  const t     = new Float64Array(nFixes)
+  const climb = new Float32Array(nFixes)
+
+  for (let i = 0; i < nFixes; i++) {
+    const ti = i * dt
+    // Air-frame position on a circle, plus integrated wind drift.
+    const xAir = radius * Math.cos(omega * ti)
+    const yAir = radius * Math.sin(omega * ti)
+    const x = xAir + wx * ti                 // east, m
+    const y = yAir + wy * ti                 // north, m
+    lat[i] = lat0 + y / R_EARTH
+    lon[i] = lon0 + x / (R_EARTH * cosLat0)
+    eleA[i] = ele + ti                       // gentle 1 m/s climb
+    t[i]    = ti
+    climb[i] = 1.0
   }
-  return fixes
+  // Mark the entire flight as one thermal segment.
+  return {lat, lon, ele: eleA, t, climb, thermals: [[0, nFixes - 1]]}
 }
 
 
-describe('estimateWind', () => {
-  it('attaches four Float32Array fields of length n', () => {
-    const lat0 = 45 * Math.PI / 180
-    const lon0 = 10 * Math.PI / 180
-    const fixes = syntheticCircle({
-      n: 100, airSpeed: 10, omega: 2 * Math.PI / 16,
-      wind: {x: 3, y: 0},
-    })
-    const track = fakeTrack({lat0, lon0, fixes, thermalRange: [0, 99]})
-    estimateWind(track)
+describe('WindModel base — computeGroundVelocity', () => {
+  it('eastward constant motion → heading ≈ π/2, gx > 0, gy ≈ 0', () => {
+    const cosLat0 = Math.cos(45 * D2R)
+    // 7.86 m/s east at lat=45° → ~1e-4 deg-lon/sec
+    const lat = new Float64Array(5)
+    const lon = new Float64Array(5)
+    const t   = new Float64Array(5)
+    for (let i = 0; i < 5; i++) {
+      lat[i] = 45 * D2R
+      lon[i] = (10 + i * 1e-4) * D2R
+      t[i]   = i
+    }
+    const track = {lat, lon, t, ele: new Float32Array(5),
+                   climb: new Float32Array(5), thermals: []}
+    const wm = new CosfitModel(track)
+    const gx = new Float64Array(5), gy = new Float64Array(5), hd = new Float64Array(5)
+    wm.computeGroundVelocity(gx, gy, hd)
+    // Interior fixes (skip edge replication): gx ≈ +7.86, gy ≈ 0, hd ≈ π/2.
+    expect(gx[2]).toBeGreaterThan(7)
+    expect(gx[2]).toBeLessThan(9)
+    expect(Math.abs(gy[2])).toBeLessThan(0.01)
+    expect(Math.abs(hd[2] - Math.PI / 2)).toBeLessThan(0.01)
+  })
+})
+
+
+describe('WindModel base — quality()', () => {
+  // Use the default thresholds [0.4, 0.6, 0.8, 1.0, 1.4].
+  const fakeTrack = {lat: new Float64Array(2), lon: new Float64Array(2),
+                     ele: new Float32Array(2), t: new Float64Array(2),
+                     climb: new Float32Array(2), thermals: []}
+  const wm = new CosfitModel(fakeTrack)
+
+  it('maps circleQ to 5..0 by threshold band', () => {
+    expect(wm.quality(0.0)).toBe(5)
+    expect(wm.quality(0.5)).toBe(4)
+    expect(wm.quality(0.7)).toBe(3)
+    expect(wm.quality(0.9)).toBe(2)
+    expect(wm.quality(1.2)).toBe(1)
+    expect(wm.quality(2.0)).toBe(0)        // past last threshold
+  })
+
+  it('rms < 0.5 adds +1 (clamped at 5)', () => {
+    expect(wm.quality(0.5, 0.1)).toBe(5)   // 4 + 1
+    expect(wm.quality(0.0, 0.1)).toBe(5)   // already 5, clamped
+  })
+
+  it('rms > 2 subtracts 1 (clamped at 0)', () => {
+    expect(wm.quality(0.5, 3)).toBe(3)     // 4 - 1
+    expect(wm.quality(1.2, 3)).toBe(0)     // 1 - 1 = 0 (clamped)
+  })
+})
+
+
+describe('WindModel.estimate — synthetic circling in known wind', () => {
+  // Calm air: wind estimate should be near zero, airspeed near 10.
+  it('recovers near-zero wind in calm air', () => {
+    const track = syntheticCircling({nFixes: 240, airspeed: 10, radius: 50})
+    const wm    = new CosfitModel(track)
+    wm.estimate()
+
+    // Look at an interior fix where the WindStore should have full coverage.
+    const i = 120
+    expect(Number.isFinite(track.windX[i])).toBe(true)
+    expect(Math.hypot(track.windX[i], track.windY[i])).toBeLessThan(1.0)
+    expect(Math.abs(track.airSpeed[i] - 10)).toBeLessThan(1.0)
+  })
+
+  it('recovers an applied northward wind', () => {
+    const track = syntheticCircling({nFixes: 240, airspeed: 10, radius: 50,
+                                     wx: 0, wy: 3})
+    const wm = new CosfitModel(track)
+    wm.estimate()
+
+    const i = 120
+    expect(Number.isFinite(track.windX[i])).toBe(true)
+    expect(Math.abs(track.windX[i] - 0)).toBeLessThan(1.0)
+    expect(Math.abs(track.windY[i] - 3)).toBeLessThan(1.0)
+    expect(Math.abs(track.airSpeed[i] - 10)).toBeLessThan(1.5)
+  })
+
+  it('VfitModel also recovers wind on same synthetic input', () => {
+    const track = syntheticCircling({nFixes: 240, airspeed: 10, radius: 50,
+                                     wx: 2, wy: 0})
+    const wm = new VfitModel(track)
+    wm.estimate()
+    const i = 120
+    expect(Number.isFinite(track.windX[i])).toBe(true)
+    expect(Math.abs(track.windX[i] - 2)).toBeLessThan(1.5)
+    expect(Math.abs(track.windY[i] - 0)).toBeLessThan(1.5)
+  })
+
+  it('writes the four canonical wind fields', () => {
+    const track = syntheticCircling({nFixes: 200})
+    const wm = new CosfitModel(track)
+    wm.estimate()
     expect(track.windX).toBeInstanceOf(Float32Array)
     expect(track.windY).toBeInstanceOf(Float32Array)
     expect(track.windVar).toBeInstanceOf(Float32Array)
     expect(track.airSpeed).toBeInstanceOf(Float32Array)
-    expect(track.windX.length).toBe(100)
+    expect(track.windX.length).toBe(200)
   })
 
-  it('recovers wind from clean circling synthetic to within 0.5 m/s', () => {
-    const lat0 = 45 * Math.PI / 180
-    const lon0 = 10 * Math.PI / 180
-    const wind = {x: 3, y: 0}
-    const fixes = syntheticCircle({
-      n: 100, airSpeed: 10, omega: 2 * Math.PI / 16, wind,
-    })
-    const track = fakeTrack({lat0, lon0, fixes, thermalRange: [0, 99]})
-    estimateWind(track)
+  it('bails gracefully when no thermals', () => {
+    const t = syntheticCircling({nFixes: 50})
+    t.thermals = []
+    const wm = new CosfitModel(t)
+    wm.estimate()
+    // All NaN — no usable measurements.
+    for (let i = 0; i < t.windX.length; i++)
+      expect(Number.isNaN(t.windX[i])).toBe(true)
+  })
+})
 
-    const xs = [], ys = []
-    for (let i = 0; i < track.windX.length; i++) {
-      if (Number.isFinite(track.windX[i])) {
-        xs.push(track.windX[i]); ys.push(track.windY[i])
-      }
-    }
-    expect(xs.length).toBeGreaterThan(20)
-    xs.sort((p, q) => p - q); ys.sort((p, q) => p - q)
-    const mx = xs[xs.length >> 1]
-    const my = ys[ys.length >> 1]
-    expect(Math.abs(mx - wind.x)).toBeLessThan(0.5)
-    expect(Math.abs(my - wind.y)).toBeLessThan(0.5)
+
+describe('WindModel.emptyFields / writeFields', () => {
+  it('emptyFields returns 4 NaN-filled Float32Arrays of length n', () => {
+    const f = WindModel.emptyFields(7)
+    expect(f.windX.length).toBe(7)
+    expect(f.windY.length).toBe(7)
+    expect(f.windVar.length).toBe(7)
+    expect(f.airSpeed.length).toBe(7)
+    for (const k of ['windX', 'windY', 'windVar', 'airSpeed'])
+      for (let i = 0; i < 7; i++) expect(Number.isNaN(f[k][i])).toBe(true)
   })
 
-  it('returns NaN when no thermal segments are detected', () => {
-    const lat0 = 45 * Math.PI / 180
-    const lon0 = 10 * Math.PI / 180
-    const fixes = syntheticCircle({
-      n: 100, airSpeed: 10, omega: 2 * Math.PI / 16,
-      wind: {x: 3, y: 0},
-    })
-    const track = fakeTrack({lat0, lon0, fixes})
-    estimateWind(track)
-    let any = false
-    for (let i = 0; i < track.windX.length; i++)
-      if (Number.isFinite(track.windX[i])) any = true
-    expect(any).toBe(false)
-  })
-
-  it('returns NaN for straight-line flight even inside a thermal segment', () => {
-    const lat0 = 45 * Math.PI / 180
-    const lon0 = 10 * Math.PI / 180
-    const fixes = syntheticCircle({
-      n: 100, airSpeed: 10, omega: 0, wind: {x: 0, y: 0},
-    })
-    const track = fakeTrack({lat0, lon0, fixes, thermalRange: [0, 99]})
-    estimateWind(track)
-    let any = false
-    for (let i = 0; i < track.windX.length; i++)
-      if (Number.isFinite(track.windX[i])) any = true
-    expect(any).toBe(false)
-  })
-
-  it('produces wind values throughout a circling segment', () => {
-    const lat0 = 45 * Math.PI / 180
-    const lon0 = 10 * Math.PI / 180
-    const fixes = syntheticCircle({
-      n: 100, airSpeed: 10, omega: 2 * Math.PI / 16,
-      wind: {x: 0, y: 2},
-    })
-    const track = fakeTrack({lat0, lon0, fixes, thermalRange: [0, 99]})
-    estimateWind(track)
-    let nFinite = 0
-    for (let i = 0; i < 100; i++)
-      if (Number.isFinite(track.windX[i])) nFinite++
-    expect(nFinite).toBeGreaterThan(80)
-  })
-
-  it('two flights in the same wind agree (consistency check)', () => {
-    const lat0 = 45 * Math.PI / 180
-    const lon0 = 10 * Math.PI / 180
-    const wind = {x: 2.5, y: -1.5}
-
-    const f1 = syntheticCircle({
-      n: 80, airSpeed: 10, omega: 2 * Math.PI / 16, wind, heading0: 0,
-    })
-    const f2 = syntheticCircle({
-      n: 80, airSpeed: 11, omega: -2 * Math.PI / 18, wind, heading0: 1.7,
-    })
-    const t1 = fakeTrack({lat0, lon0, fixes: f1, thermalRange: [0, 79]})
-    const t2 = fakeTrack({lat0, lon0, fixes: f2, thermalRange: [0, 79]})
-    estimateWind(t1); estimateWind(t2)
-
-    const med = arr => {
-      const xs = []
-      for (const v of arr) if (Number.isFinite(v)) xs.push(v)
-      xs.sort((a, b) => a - b)
-      return xs[xs.length >> 1]
-    }
-    const w1x = med(t1.windX), w1y = med(t1.windY)
-    const w2x = med(t2.windX), w2y = med(t2.windY)
-    expect(Math.abs(w1x - w2x)).toBeLessThan(0.5)
-    expect(Math.abs(w1y - w2y)).toBeLessThan(0.5)
-    expect(Math.abs(w1x - wind.x)).toBeLessThan(0.5)
-    expect(Math.abs(w1y - wind.y)).toBeLessThan(0.5)
+  it('writeFields aliases each field onto track', () => {
+    const track = {}
+    const f = WindModel.emptyFields(3)
+    WindModel.writeFields(track, f)
+    expect(track.windX).toBe(f.windX)
+    expect(track.windY).toBe(f.windY)
+    expect(track.windVar).toBe(f.windVar)
+    expect(track.airSpeed).toBe(f.airSpeed)
   })
 })

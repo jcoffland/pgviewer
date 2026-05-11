@@ -2,14 +2,14 @@ import {describe, it, expect} from 'vitest'
 import {readFileSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
 import {dirname, join} from 'node:path'
-import {parseIgc} from '../src/igc/parser.js'
+import {analyzeIgc} from '../src/analysis/pipeline.js'
 
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const fixture = name => readFileSync(join(__dirname, 'fixtures', name), 'utf8')
 
 
-describe('parseIgc on synthetic minimal file', () => {
+describe('analyzeIgc on synthetic minimal file', () => {
   const igc = [
     'AXXXSAMPLE',
     'HFDTE140709',
@@ -27,21 +27,21 @@ describe('parseIgc on synthetic minimal file', () => {
   ].join('\n')
 
   it('parses B records', () => {
-    const t = parseIgc(igc, 'synth.igc')
+    const t = analyzeIgc(igc, 'synth.igc')
     // Pipeline includes DP decimation; some fixes may be dropped.
     expect(t.t.length).toBeGreaterThan(0)
     expect(t.t.length).toBeLessThanOrEqual(8)
   })
 
   it('extracts header fields', () => {
-    const t = parseIgc(igc, 'synth.igc')
+    const t = analyzeIgc(igc, 'synth.igc')
     expect(t.pilotName).toBe('Test Pilot')
     expect(t.gliderType).toBe('TestWing')
     expect(t.gliderId).toBe('T-001')
   })
 
   it('produces altitude from pressure shifted by GPS offset', () => {
-    const t = parseIgc(igc, 'synth.igc')
+    const t = analyzeIgc(igc, 'synth.igc')
     // press[0] = 587, gps[0] = 558, diff = -29. Kalman-tracked offset
     // starts near the median diff (-30) and converges toward the local
     // observation. Result is close to 558 (gps) but anchored to pressure.
@@ -55,7 +55,7 @@ describe('parseIgc on synthetic minimal file', () => {
       'B1101355206343N00006198WA0000000558',
       'B1101455206400N00006300WA0000000570',
     ].join('\n')
-    const t = parseIgc(noPress)
+    const t = analyzeIgc(noPress)
     expect(t.ele[0]).toBeCloseTo(558, 0)
   })
 
@@ -66,12 +66,12 @@ describe('parseIgc on synthetic minimal file', () => {
       'B1101355206343N00006198WA0058700000',
       'B1101455206400N00006300WA0060000000',
     ].join('\n')
-    const t = parseIgc(noGps)
+    const t = analyzeIgc(noGps)
     expect(t.ele[0]).toBeCloseTo(587, 0)
   })
 
   it('parses date from HFDTE', () => {
-    const t = parseIgc(igc, 'synth.igc')
+    const t = analyzeIgc(igc, 'synth.igc')
     const first = new Date(t.t[0] * 1000)
     expect(first.getUTCFullYear()).toBe(2009)
     expect(first.getUTCMonth()).toBe(6)  // July (0-indexed)
@@ -79,7 +79,7 @@ describe('parseIgc on synthetic minimal file', () => {
   })
 
   it('parses lat/lon correctly', () => {
-    const t = parseIgc(igc, 'synth.igc')
+    const t = analyzeIgc(igc, 'synth.igc')
     // 5206343N → 52° 06.343' N → 52 + 6.343/60 ≈ 52.10572°
     // _filter Kalman smoother shifts each axis by sub-meter amounts —
     // ~1e-5 deg ≈ 1m, so 1e-4 (≈10m) is a comfortable tolerance.
@@ -91,23 +91,23 @@ describe('parseIgc on synthetic minimal file', () => {
 })
 
 
-describe('parseIgc on real fixture (sample.igc)', () => {
+describe('analyzeIgc on real fixture (sample.igc)', () => {
   const text = fixture('sample.igc')
 
   it('parses without throwing', () => {
-    const t = parseIgc(text, 'sample.igc')
+    const t = analyzeIgc(text, 'sample.igc')
     expect(t.t.length).toBeGreaterThan(0)
   })
 
   it('produces a valid track', () => {
-    const t = parseIgc(text, 'sample.igc')
+    const t = analyzeIgc(text, 'sample.igc')
     expect(new Date(t.t[0] * 1000) instanceof Date).toBe(true)
     expect(t.elevationData).toBe(true)
     expect(t.bounds.ele.max).toBeGreaterThan(0)
   })
 
   it('parses C records (declaration)', () => {
-    const t = parseIgc(text, 'sample.igc')
+    const t = analyzeIgc(text, 'sample.igc')
     if (t.declaration) {
       expect(t.declaration.tps.length).toBeGreaterThan(0)
       expect(t.declaration.name).toBe('Declaration')
@@ -116,9 +116,9 @@ describe('parseIgc on real fixture (sample.igc)', () => {
 })
 
 
-describe('parseIgc edge cases', () => {
+describe('analyzeIgc edge cases', () => {
   it('throws on file with no B records', () => {
-    expect(() => parseIgc('AXXXTEST\nHFDTE140709\n', 'empty.igc'))
+    expect(() => analyzeIgc('AXXXTEST\nHFDTE140709\n', 'empty.igc'))
       .toThrow(/no B records/)
   })
 
@@ -130,7 +130,7 @@ describe('parseIgc edge cases', () => {
       'B1101355206343N00006198WA0058700558',
       'B1101455206400N00006300WA0060000570',
     ].join('\n')
-    const t = parseIgc(igc)
+    const t = analyzeIgc(igc)
     expect(t.t.length).toBe(2)
   })
 
@@ -143,7 +143,7 @@ describe('parseIgc edge cases', () => {
       'B0030005206400N00006300WA0060000570',
       'B0030305206500N00006400WA0060000570',
     ].join('\n')
-    const t = parseIgc(igc)
+    const t = analyzeIgc(igc)
     expect(t.t.length).toBe(3)
     const day0 = new Date(t.t[0] * 1000).getUTCDate()
     const day1 = new Date(t.t[1] * 1000).getUTCDate()

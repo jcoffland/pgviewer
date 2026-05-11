@@ -1,7 +1,7 @@
 import {describe, it, expect} from 'vitest'
-import {Coord} from '../src/igc/coord.js'
-import {Track} from '../src/igc/track.js'
-import {trailingAvgSpeeds} from '../src/igc/avgSpeed.js'
+import {Coord} from '../src/analysis/coord.js'
+import {Track} from '../src/analysis/track.js'
+import {trailingAvgSpeeds} from '../src/analysis/avgSpeed.js'
 
 
 // Synthesize a track with constant ground speed by stepping lon by a
