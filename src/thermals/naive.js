@@ -13,19 +13,19 @@
 import {ThermalModel} from './thermalModel.js'
 
 
-const SINK_CONST = 1.5
-const R_FIXED    = 300
+const R_FIXED = 300
 
 
 export class NaiveModel extends ThermalModel {
   static modelName  = 'naive'
   static diagnostic = true
 
-  estimate(track) {
-    const n      = track.lat.length
-    const fields = ThermalModel.emptyFields(n)
+  estimate() {
+    const track  = this.track
+    const fields = ThermalModel.emptyFields(this.n)
     if (track.thermals) {
       const climb = track.climb
+      const sink  = NaiveModel.SINK_CONST
       const {coreX, coreY, coreStrength, coreRadius, coreVar, coreResid} = fields
       for (const [a, b] of track.thermals) {
         for (let i = a; i <= b; i++) {
@@ -33,7 +33,7 @@ export class NaiveModel extends ThermalModel {
           if (!Number.isFinite(c)) continue
           coreX[i]        = 0
           coreY[i]        = 0
-          coreStrength[i] = c + SINK_CONST
+          coreStrength[i] = c + sink
           coreRadius[i]   = R_FIXED
           coreVar[i]      = 1               // unit weight; renderer requires > 0
           coreResid[i]    = 0

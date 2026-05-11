@@ -90,19 +90,19 @@ export const analyzeTrack = (parsed, filename = null) => {
   // are the production active set; id / pkfit / naive are kept for
   // cross-validation under the same `diagnostic` flag on each class.
   const ACTIVE_MODELS = [
-    {model: new FlowModel(),  wind: 'cosfit'},
-    {model: new TgradModel(), wind: 'cosfit'},
-    {model: new WharModel(),  wind: 'cosfit'},
+    {model: new FlowModel(track),  wind: 'cosfit'},
+    {model: new TgradModel(track), wind: 'cosfit'},
+    {model: new WharModel(track),  wind: 'cosfit'},
   ]
 
   // Wind models to run. Only `cosfit` is active; other WindModel
   // subclasses live under src/wind/ for future testing. Order matters:
   // first entry is canonical (aliased to track.windX/Y/...).
-  const ACTIVE_WIND_MODELS = [new CosfitModel()]
+  const ACTIVE_WIND_MODELS = [new CosfitModel(track)]
 
   track.windModels = []
   for (const wm of ACTIVE_WIND_MODELS) {
-    wm.estimate(track)
+    wm.estimate()
     track.windModels.push({
       name: wm.constructor.modelName,
       ...snapshotWindFields(track),
@@ -120,7 +120,7 @@ export const analyzeTrack = (parsed, filename = null) => {
     if (!wm) throw new Error(`wind algo not estimated: ${wind}`)
     track.windX = wm.windX
     track.windY = wm.windY
-    model.estimate(track)
+    model.estimate()
     track.thermalModels.push({
       name: `${model.constructor.modelName} ${wind}`,
       ...snapshotCoreFields(track),

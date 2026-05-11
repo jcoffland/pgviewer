@@ -27,18 +27,18 @@
 //   resampled point assumes airspeed is constant during the segment
 //   it interpolates across).
 
-import {WindModel} from './windModel.js'
+import {WindModel, wrapPi} from './windModel.js'
 
-const FULL_CIRCLE   = 2 * Math.PI
 const MAX_WIND_FIT  = 30
 const MIN_SURVIVORS = 8                // after dropping reversals
 const N_RESAMPLE    = 36               // uniform heading samples
 
 
 export class ResampledModel extends WindModel {
-  static modelName       = 'resampled'
-  static diagnostic      = true
-  static qualityMaxRatio = 1.0
+  static modelName         = 'resampled'
+  static diagnostic        = true
+  static qualityMaxRatio   = 1.0
+  static qualityThresholds = [0.2, 0.3, 0.4, 0.5, 0.7]
 
   // Drop heading reversals, resample to uniform heading grid, average.
   fitForCircle(i0, n, t, ele, gx, gy, trackHd, meanRate, qMetric) {
@@ -89,7 +89,7 @@ export class ResampledModel extends WindModel {
     const wy = sy / N_RESAMPLE
     if (MAX_WIND_FIT <= Math.hypot(wx, wy)) return null
 
-    const quality = estimateQuality(qMetric)
+    const quality = this.quality(qMetric)
     if (quality == 0) return null
 
     const tCenter = 0.5 * (t[i0] + t[i0 + n - 1])
@@ -97,21 +97,4 @@ export class ResampledModel extends WindModel {
 
     return {tCenter, alt: altMid, wx, wy, quality, i0, n}
   }
-}
-
-
-const estimateQuality = circleQ => {
-  if (circleQ < 0.2) return 5
-  if (circleQ < 0.3) return 4
-  if (circleQ < 0.4) return 3
-  if (circleQ < 0.5) return 2
-  if (circleQ < 0.7) return 1
-  return 0
-}
-
-
-const wrapPi = a => {
-  while (a >  Math.PI) a -= FULL_CIRCLE
-  while (a <= -Math.PI) a += FULL_CIRCLE
-  return a
 }

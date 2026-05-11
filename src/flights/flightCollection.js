@@ -166,14 +166,10 @@ export class FlightCollection {
         }
       }))
       const added = results.filter(Boolean)
-      if (added.length) {
-        this.flights.value = [...this.flights.value, ...added]
-        if (this.flights.value.length == 1)
-          this.selectedFlightId.value = this.flights.value[0].id
+      this._commitAdded(added, () => {
         clearShareHash()
         igcStore.add(items.filter((_, i) => results[i])).catch(() => {})
-        this._refreshThermalModel()
-      }
+      })
     } finally {
       this.loadingFiles.value = false
     }
@@ -198,13 +194,7 @@ export class FlightCollection {
           return null
         }
       }))
-      const added = results.filter(Boolean)
-      if (added.length) {
-        this.flights.value = [...this.flights.value, ...added]
-        if (this.flights.value.length == 1)
-          this.selectedFlightId.value = this.flights.value[0].id
-        this._refreshThermalModel()
-      }
+      this._commitAdded(results.filter(Boolean))
     } finally {
       this.loadingFiles.value = false
     }
@@ -248,18 +238,27 @@ export class FlightCollection {
           return null
         }
       }))
-      const added = results.filter(Boolean)
-      if (added.length) {
-        this.flights.value = [...this.flights.value, ...added]
-        if (this.flights.value.length == 1)
-          this.selectedFlightId.value = this.flights.value[0].id
-        this._refreshThermalModel()
-      }
+      this._commitAdded(results.filter(Boolean))
     } catch (e) {
       this.parseErrors.value.push({name: 'shared link', msg: e.message})
     } finally {
       this.loadingShare.value = false
     }
+  }
+
+
+  // Append newly-loaded flights to the reactive array, auto-select the
+  // first if the list was empty, run an optional loader-specific side
+  // effect (e.g. persist to IndexedDB, clear the share-hash from the
+  // URL), and re-apply the active thermal model so the new tracks pick
+  // up the right core* aliases. No-op when `added` is empty.
+  _commitAdded(added, sideEffect = null) {
+    if (!added.length) return
+    this.flights.value = [...this.flights.value, ...added]
+    if (this.flights.value.length == 1)
+      this.selectedFlightId.value = this.flights.value[0].id
+    if (sideEffect) sideEffect()
+    this._refreshThermalModel()
   }
 
 

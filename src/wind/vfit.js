@@ -27,6 +27,7 @@
 // Wind = (cx, cy), airspeed = r.
 
 import {WindModel} from './windModel.js'
+import {solve3x3}  from '../util/linalg.js'
 
 const MAX_WIND_FIT = 30
 const MIN_AIRSPEED = 5
@@ -35,9 +36,10 @@ const FIT_RES_MAX  = 4                // m/s; reject if residual scatter > this
 
 
 export class VfitModel extends WindModel {
-  static modelName       = 'vfit'
-  static diagnostic      = true
-  static qualityMaxRatio = 1.0
+  static modelName         = 'vfit'
+  static diagnostic        = true
+  static qualityMaxRatio   = 1.0
+  static qualityThresholds = [0.2, 0.3, 0.4, 0.5, 0.7]
 
   // Algebraic circle fit (Kasa) over (gx, gy) for fixes [i0, i0+n).
   // Returns null on degenerate / poor-fit cases.
@@ -91,7 +93,7 @@ export class VfitModel extends WindModel {
     const wy = cy
 
     // Quality: combine turn-rate uniformity with fit residual.
-    const quality = estimateQuality(qMetric, rms)
+    const quality = this.quality(qMetric, rms)
     if (quality == 0) return null
 
     const tCenter = 0.5 * (t[i0] + t[i0 + n - 1])
@@ -99,55 +101,4 @@ export class VfitModel extends WindModel {
 
     return {tCenter, alt: altMid, wx, wy, quality, i0, n}
   }
-}
-
-
-// Solve 3x3 linear system M · x = r by Gauss elimination with partial
-// pivoting. M is row-major flat array of length 9; r is length 3.
-// Returns length-3 array or null if singular.
-const solve3x3 = (M, r) => {
-  const a = [M[0], M[1], M[2], r[0],
-             M[3], M[4], M[5], r[1],
-             M[6], M[7], M[8], r[2]]
-  for (let p = 0; p < 3; p++) {
-    let pr = p
-    let pv = Math.abs(a[p * 4 + p])
-    for (let k = p + 1; k < 3; k++) {
-      const v = Math.abs(a[k * 4 + p])
-      if (pv < v) {pv = v; pr = k}
-    }
-    if (pv < 1e-12) return null
-    if (pr != p)
-      for (let c = 0; c < 4; c++) {
-        const tmp = a[p * 4 + c]
-        a[p * 4 + c] = a[pr * 4 + c]
-        a[pr * 4 + c] = tmp
-      }
-    const inv = 1 / a[p * 4 + p]
-    for (let c = 0; c < 4; c++) a[p * 4 + c] *= inv
-    for (let k = 0; k < 3; k++) {
-      if (k == p) continue
-      const f = a[k * 4 + p]
-      if (f == 0) continue
-      for (let c = 0; c < 4; c++) a[k * 4 + c] -= f * a[p * 4 + c]
-    }
-  }
-  return [a[3], a[7], a[11]]
-}
-
-
-// Quality 1..5 from turn-rate uniformity and circle-fit RMS residual.
-// Tighter circle-uniformity and lower residual → higher quality.
-const estimateQuality = (circleQ, rms) => {
-  let q = 5
-  if (0.2 < circleQ) q = 4
-  if (0.3 < circleQ) q = 3
-  if (0.4 < circleQ) q = 2
-  if (0.5 < circleQ) q = 1
-  if (0.7 < circleQ) return 0
-  if (2 < rms) q -= 1                        // poor fit penalty
-  if (rms < 0.5) q += 1                      // tight fit bonus
-  if (q < 0) q = 0
-  if (5 < q) q = 5
-  return q
 }

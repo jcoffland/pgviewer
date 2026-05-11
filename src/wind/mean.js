@@ -25,7 +25,7 @@ export class MeanModel extends WindModel {
     const wy = sy / n
     if (MAX_WIND_FIT <= Math.hypot(wx, wy)) return null
 
-    const quality = estimateQuality(qMetric)
+    const quality = this.quality(qMetric)
     if (quality == 0) return null
 
     const tCenter = 0.5 * (t[i0] + t[i0 + n - 1])
@@ -33,14 +33,4 @@ export class MeanModel extends WindModel {
 
     return {tCenter, alt: altMid, wx, wy, quality, i0, n}
   }
-}
-
-
-const estimateQuality = circleQ => {
-  if (circleQ < 0.4) return 5
-  if (circleQ < 0.6) return 4
-  if (circleQ < 0.8) return 3
-  if (circleQ < 1.0) return 2
-  if (circleQ < 1.4) return 1
-  return 0
 }
