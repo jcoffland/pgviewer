@@ -4,6 +4,7 @@ import AltitudeChart  from './AltitudeChart.vue'
 import MetricsPanel   from './MetricsPanel.vue'
 import RoutePanel     from './RoutePanel.vue'
 import WaypointsPanel from './WaypointsPanel.vue'
+import TrackDetail    from './TrackDetail.vue'
 
 
 // Tabbed bottom panel. Each tab toggles its corresponding map layer
@@ -11,6 +12,7 @@ import WaypointsPanel from './WaypointsPanel.vue'
 // the panel's collapse state and the active tab; delegates body
 // rendering to per-tab components.
 const TABS = [
+  {id: 'track',    label: 'Track'},
   {id: 'altitude', label: 'Altitude'},
   {id: 'metrics',  label: 'Analysis'},
   {id: 'route',    label: 'Route'},
@@ -19,9 +21,10 @@ const TABS = [
 
 
 // Active tab → which 3D layer groups the viewer should show. Mutually
-// exclusive (only the active tab's layers are visible); the Altitude
-// tab has no associated layer.
+// exclusive (only the active tab's layers are visible); the Track and
+// Altitude tabs have no associated layer.
 const TAB_LAYERS = {
+  track:    {thermals: false, glides: false, dives: false, route: false, waypoints: false},
   altitude: {thermals: false, glides: false, dives: false, route: false, waypoints: false},
   metrics:  {thermals: true,  glides: true,  dives: true,  route: false, waypoints: false},
   route:    {thermals: false, glides: false, dives: false, route: true,  waypoints: false},
@@ -54,7 +57,7 @@ const ARROW_ORBIT_RAD = 15 * Math.PI / 180
 export default {
   components: {
     ChevronUp, ChevronDown,
-    AltitudeChart, MetricsPanel, RoutePanel, WaypointsPanel,
+    AltitudeChart, MetricsPanel, RoutePanel, WaypointsPanel, TrackDetail,
   },
 
   props: {
@@ -126,7 +129,13 @@ export default {
   methods: {
     onHover(t)  {this.$emit('hover', t)},
     onZoom()    {this.$emit('zoom-to-fit')},
-    setTab(tab) {this.$emit('update:tab', tab)},
+    setTab(tab) {
+      this.$emit('update:tab', tab)
+      // Clicking a tab while the panel is collapsed expands it —
+      // otherwise the user would just see the active tab indicator
+      // change with no visible body.
+      if (this.collapsed) this.$emit('update:collapsed', false)
+    },
 
     setSelected(kind, idx) {
       this.$emit('update:selected', {...this.selected, [kind]: idx})
@@ -209,6 +218,9 @@ export default {
       chevron-up(v-if='collapsed', :size='16')
       chevron-down(v-else, :size='16')
   .body(v-show='!collapsed')
+    .track-tab(v-show='activeTab == "track"')
+      .empty(v-if='!selectedFlight') {{ $t('Select a track') }}
+      track-detail(v-else, :flight='selectedFlight')
     altitude-chart(
       v-show='activeTab == "altitude"',
       :flights='flights',
@@ -307,6 +319,17 @@ export default {
 
     > *
       min-height 0
+
+    .track-tab
+      flex 1
+      overflow auto
+      padding 6px 8px           // match MetricsPanel .info / .legend
+
+      .empty
+        margin auto
+        color #555
+        font-size 12px
+        align-self center
 
   button.icon
     background transparent

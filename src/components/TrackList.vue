@@ -26,8 +26,6 @@ export default {
 
 <template lang="pug">
 section.tracks-section
-  h3 {{ $t('Tracks') }}
-
   .track-list
     .track-row(
       v-for='f in flights',
@@ -63,14 +61,6 @@ section.tracks-section
   min-height 0
   flex 0 1 auto
   margin 0
-
-  h3
-    flex-shrink 0
-    margin 0 0 6px 0
-    font-size 11px
-    text-transform uppercase
-    letter-spacing 0.5px
-    color #888
 
   .track-list
     display flex

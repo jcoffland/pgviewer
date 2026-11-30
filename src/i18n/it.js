@@ -34,6 +34,8 @@ export default {
   'End':                                  'Fine',
   'Show track':                           'Mostra traccia',
   'Hide track':                           'Nascondi traccia',
+  'Show tracks':                          'Mostra tracce',
+  'Hide tracks':                          'Nascondi tracce',
   'Remove track':                         'Rimuovi traccia',
   'About':                                'Informazioni',
 
@@ -41,6 +43,7 @@ export default {
   'Shadow':                               'Ombra',
   'Waypoints':                            'Punti di rotta',
 
+  'Track':                                'Traccia',
   'Thermals':                             'Termiche',
   'Glides':                               'Planate',
   'Dives':                                'Picchiate',

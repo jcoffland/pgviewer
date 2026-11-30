@@ -279,7 +279,7 @@ export default {
             this.flights.some(f => f.id == id))
           this.flightCollection.select(id)
       }
-      if (tabStr && ['altitude','metrics','route','task'].indexOf(tabStr) >= 0)
+      if (tabStr && ['track','altitude','metrics','route','task'].indexOf(tabStr) >= 0)
         this.bottomTab = tabStr
 
       if (!itemStr) return
@@ -415,15 +415,14 @@ export default {
 <template lang="pug">
 .app
   .main
-    track-controls.controls(
+    track-controls(
+      v-model:collapsed='ui.collapsedSide',
       :flights='sortedFlights',
       :selected-id='selectedFlightId',
-      :collapsed='ui.collapsedSide',
       :parse-errors='parseErrors',
       @files='addFiles',
       @select='selectFlight',
       @toggle-hidden='toggleHidden',
-      @update:collapsed='ui.collapsedSide = $event',
       @share='createShareLink',
       @clear='clearFlights',
       @remove='removeFlight')
@@ -506,4 +505,6 @@ export default {
     flex 1
     display flex
     min-height 0
+    // Anchor the floating side panel to this row.
+    position relative
 </style>

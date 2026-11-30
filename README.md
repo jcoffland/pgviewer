@@ -1,5 +1,7 @@
 # PG Viewer
 
+![PG Viewer](docs/pgviewer.webp)
+
 A browser-based viewer for paragliding IGC tracks. Drop one or more `.igc`
 files in, see the flight rendered on a 3D globe with terrain, with an
 altitude graph below.

@@ -34,6 +34,8 @@ export default {
   'End':                                  'Lopetus',
   'Show track':                           'Näytä reitti',
   'Hide track':                           'Piilota reitti',
+  'Show tracks':                          'Näytä reitit',
+  'Hide tracks':                          'Piilota reitit',
   'Remove track':                         'Poista reitti',
   'About':                                'Tietoja',
 
@@ -41,6 +43,7 @@ export default {
   'Shadow':                               'Varjo',
   'Waypoints':                            'Reittipisteet',
 
+  'Track':                                'Reitti',
   'Thermals':                             'Termiikit',
   'Glides':                               'Liidot',
   'Dives':                                'Syöksyt',

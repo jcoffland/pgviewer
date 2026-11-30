@@ -123,66 +123,76 @@ section.detail-section
     .detail-head
       .swatch(:style='{background: flight.color}')
       .detail-title(:title='legendTitle(flight)') {{ legendFor(flight) }}
-    .detail-row
-      span.k {{ $t('Glider') }}
-      span.v(:title='flight.track.gliderType || ""')
-        | {{ flight.track.gliderType || '<unknown>' }}
-    .detail-row
-      span.k {{ $t('Site') }}
-      span.v(:title='siteTitle(flight) || ""')
-        span.flag(v-if='flight.takeoff') {{ siteFlag(flight) }}
-        | {{ siteText(flight) || '<unknown>' }}
-    .detail-row
-      span.k {{ $t('Distance') }}
-      span.v(:title='distanceKm(flight) + " km"') {{ distanceKm(flight) }} km
-    .detail-row
-      span.k {{ $t('Points') }}
-      span.v.score-line(:title='routeTitle(flight)')
-        | {{ pointsStr(flight) }}
-        img.type-icon(
-          v-if='typeIcon(flight)',
-          :src='typeIcon(flight)',
-          :alt='typeLabel(flight)')
-    .detail-row
-      span.k {{ $t('Bonus') }}
-      span.v(:title='bonusStr(flight)') {{ bonusStr(flight) }}
-    .detail-row
-      span.k {{ $t('Airtime') }}
-      span.v(:title='durationStr(flight)') {{ durationStr(flight) || '<unknown>' }}
-    .detail-row
-      span.k {{ $t('Date') }}
-      span.v(:title='flight.track.t.length ? dateStr(flight.track.t[0]) : ""')
-        | {{ flight.track.t.length ? dateStr(flight.track.t[0]) : '<unknown>' }}
-    .detail-row
-      span.k {{ $t('Start') }}
-      span.v(:title='flight.track.t.length ? timeStr(flight.track.t[0]) + " UTC" : ""')
-        | {{ flight.track.t.length ? timeStr(flight.track.t[0]) + ' UTC' : '<unknown>' }}
-    .detail-row
-      span.k {{ $t('End') }}
-      span.v(:title='flight.track.t.length ? timeStr(flight.track.t[flight.track.t.length - 1]) + " UTC" : ""')
-        | {{ flight.track.t.length ? timeStr(flight.track.t[flight.track.t.length - 1]) + ' UTC' : '<unknown>' }}
-    .detail-row
-      span.k {{ $t('Max altitude') }}
-      span.v(:title='maxAlt(flight)') {{ maxAlt(flight) }}
-    .detail-row
-      span.k {{ $t('Max alt. gain') }}
-      span.v(:title='maxAltGain(flight)') {{ maxAltGain(flight) }}
-    .detail-row
-      span.k {{ $t('Max climb') }}
-      span.v(:title='maxClimb(flight)') {{ maxClimb(flight) }}
-    .detail-row
-      span.k {{ $t('Max sink') }}
-      span.v(:title='maxSink(flight)') {{ maxSink(flight) }}
-    .detail-row
-      span.k {{ $t('Avg speed') }}
-      span.v(:title='avgSpeed(flight)') {{ avgSpeed(flight) }}
-    .detail-row
-      span.k {{ $t('Comments') }}
-      span.v(:title='comments(flight)') {{ comments(flight) }}
-    .detail-row
-      span.k {{ $t('File') }}
-      span.v(:title='flight.track.filename || ""')
-        | {{ flight.track.filename || '<unknown>' }}
+
+    .detail-cols
+      //- Column 1: identity + when. Equipment, place, and timing.
+      .detail-col
+        .detail-row
+          span.k {{ $t('Glider') }}
+          span.v(:title='flight.track.gliderType || ""')
+            | {{ flight.track.gliderType || '<unknown>' }}
+        .detail-row
+          span.k {{ $t('Site') }}
+          span.v(:title='siteTitle(flight) || ""')
+            span.flag(v-if='flight.takeoff') {{ siteFlag(flight) }}
+            | {{ siteText(flight) || '<unknown>' }}
+        .detail-row
+          span.k {{ $t('Date') }}
+          span.v(:title='flight.track.t.length ? dateStr(flight.track.t[0]) : ""')
+            | {{ flight.track.t.length ? dateStr(flight.track.t[0]) : '<unknown>' }}
+        .detail-row
+          span.k {{ $t('Start') }}
+          span.v(:title='flight.track.t.length ? timeStr(flight.track.t[0]) + " UTC" : ""')
+            | {{ flight.track.t.length ? timeStr(flight.track.t[0]) + ' UTC' : '<unknown>' }}
+        .detail-row
+          span.k {{ $t('End') }}
+          span.v(:title='flight.track.t.length ? timeStr(flight.track.t[flight.track.t.length - 1]) + " UTC" : ""')
+            | {{ flight.track.t.length ? timeStr(flight.track.t[flight.track.t.length - 1]) + ' UTC' : '<unknown>' }}
+        .detail-row
+          span.k {{ $t('Airtime') }}
+          span.v(:title='durationStr(flight)') {{ durationStr(flight) || '<unknown>' }}
+
+      //- Column 2: distance and score.
+      .detail-col
+        .detail-row
+          span.k {{ $t('Points') }}
+          span.v.score-line(:title='routeTitle(flight)')
+            | {{ pointsStr(flight) }}
+            img.type-icon(
+              v-if='typeIcon(flight)',
+              :src='typeIcon(flight)',
+              :alt='typeLabel(flight)')
+        .detail-row
+          span.k {{ $t('Distance') }}
+          span.v(:title='distanceKm(flight) + " km"') {{ distanceKm(flight) }} km
+        .detail-row
+          span.k {{ $t('Bonus') }}
+          span.v(:title='bonusStr(flight)') {{ bonusStr(flight) }}
+        .detail-row
+          span.k {{ $t('Avg speed') }}
+          span.v(:title='avgSpeed(flight)') {{ avgSpeed(flight) }}
+        .detail-row
+          span.k {{ $t('File') }}
+          span.v(:title='flight.track.filename || ""')
+            | {{ flight.track.filename || '<unknown>' }}
+
+      //- Column 3: altitudes and vertical-speed extrema.
+      .detail-col
+        .detail-row
+          span.k {{ $t('Max altitude') }}
+          span.v(:title='maxAlt(flight)') {{ maxAlt(flight) }}
+        .detail-row
+          span.k {{ $t('Max alt. gain') }}
+          span.v(:title='maxAltGain(flight)') {{ maxAltGain(flight) }}
+        .detail-row
+          span.k {{ $t('Max climb') }}
+          span.v(:title='maxClimb(flight)') {{ maxClimb(flight) }}
+        .detail-row
+          span.k {{ $t('Max sink') }}
+          span.v(:title='maxSink(flight)') {{ maxSink(flight) }}
+        .detail-row
+          span.k {{ $t('Comments') }}
+          span.v(:title='comments(flight)') {{ comments(flight) }}
 </template>
 
 
@@ -192,10 +202,6 @@ section.detail-section
   margin 0
 
   .detail
-    background #1f1f1f
-    border 1px solid #333
-    border-radius 4px
-    padding 8px
     font-size 12px
     box-sizing border-box
 
@@ -219,13 +225,29 @@ section.detail-section
         text-overflow ellipsis
         white-space nowrap
 
+    // Three balanced columns, each grouping a logically related set
+    // of fields. At narrower widths the column count steps down so
+    // values aren't truncated to nothing.
+    .detail-cols
+      display grid
+      grid-template-columns repeat(3, minmax(0, 1fr))
+      gap 4px 18px
+
+    .detail-col
+      display flex
+      flex-direction column
+      gap 3px
+      min-width 0
+
     .detail-row
       display flex
-      gap 6px
+      gap 8px
       line-height 1.5
+      min-width 0
 
       .k
         color #888
+        flex 0 0 auto
         min-width 78px
 
       .v
@@ -247,4 +269,12 @@ section.detail-section
 
       .flag
         margin-right 5px
+
+  @media (max-width: 900px)
+    .detail-cols
+      grid-template-columns repeat(2, minmax(0, 1fr))
+
+  @media (max-width: 600px)
+    .detail-cols
+      grid-template-columns 1fr
 </style>

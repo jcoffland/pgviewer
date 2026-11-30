@@ -32,4 +32,5 @@ export default defineConfig({
     environment: 'node',
     include: ['test/**/*.test.js'],
   },
+  server: {port: 5197},
 })
